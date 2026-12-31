@@ -11,7 +11,7 @@ Very experimental and basically just made for me (and maybe a couple of other ed
 
 Node is provided as is.
 
-Please note the original model's license is non-commercial and educational purposes only (making this was very educational).
+Please note the original model's license is non-commercial and academic/educational purposes only (making this was very academic/educational).
 
 ## Usage
 
