@@ -22,9 +22,11 @@ Clone the node into your `ComfyUI\custom_nodes` folder.
 Download the models (download all the files too).
 
 Get the whole main model's folder from here:
+
 https://huggingface.co/inclusionAI/GroovaMusic/tree/main/groova
 
 Then place it in:
+
 `ComfyUI\models\checkpoints` or `ComfyUI\models\diffusion_models` (both should work)
 
 Get the whole VAE's folder from here:
