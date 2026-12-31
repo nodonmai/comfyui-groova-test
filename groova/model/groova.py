@@ -1,6 +1,7 @@
 """Music generation from style, lyrics and an optional ABC score."""
 
 import json
+import logging
 import math
 import warnings
 from collections.abc import Generator
@@ -19,6 +20,8 @@ from .flow_matching import ConditionalFlowMatching
 from .quantizer import ScalarQuantizationLayer
 from .qwen import Qwen25Adapter
 from .transformer import MiniCPM4Config
+
+logger = logging.getLogger("GroovaMusic")
 
 
 def next_and_close(gen):
@@ -503,6 +506,7 @@ class GroovaModel(nn.Module):
         )
         self.residual_lm._cache = residual_kv_cache_tuple
         residual_hidden = residual_enc_outputs[:, -1, :]
+        stop_announced = False
 
         for i in range(max_len):
             if cancel_check is not None:
@@ -547,6 +551,18 @@ class GroovaModel(nn.Module):
                 .cpu()
                 .item()
             )
+            if stop_flag == 1 and not stop_announced:
+                stop_announced = True
+                if i > min_len:
+                    logger.info(
+                        "GroovaMusic: stop predictor ended the song at %.2f s (patch %d)",
+                        (i + 1) * 0.16, i + 1,
+                    )
+                else:
+                    logger.info(
+                        "GroovaMusic: stop predictor fired at %.2f s (patch %d); target is %.2f s, continuing",
+                        (i + 1) * 0.16, i + 1, max_len * 0.16,
+                    )
             if i > min_len and stop_flag == 1:
                 break
 

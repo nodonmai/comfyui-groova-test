@@ -43,8 +43,16 @@ class Qwen25Config(BaseModel):
                 "Please install: pip install transformers"
             )
 
+        bos_token_id = self.bos_token_id
+        eos_token_id = self.eos_token_id
         pad_token_id = self.pad_token_id
         if self.vocab_size <= 1:
+            # Tiny-vocabulary sub-models (the residual acoustic LM has vocab_size=0
+            # and replaces embed_tokens with Identity; the feature encoder uses
+            # vocab_size=1) never look up text token ids, so inherit no tokenizer ids
+            # from the base LM. Transformers warns when bos/eos/pad exceed the vocab.
+            bos_token_id = None
+            eos_token_id = None
             pad_token_id = None
 
         return Qwen2Config(
@@ -60,8 +68,8 @@ class Qwen25Config(BaseModel):
             hidden_act=self.hidden_act,
             attention_bias=self.attention_bias,
             attention_dropout=self.attention_dropout,
-            bos_token_id=self.bos_token_id,
-            eos_token_id=self.eos_token_id,
+            bos_token_id=bos_token_id,
+            eos_token_id=eos_token_id,
             pad_token_id=pad_token_id,
             tie_word_embeddings=self.tie_word_embeddings,
             use_cache=True,

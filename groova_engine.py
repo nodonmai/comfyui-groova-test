@@ -640,6 +640,50 @@ class GroovaEngine:
         except ImportError:
             pass
 
+    def _extend_abc_to_duration(self, abc_text: str, target_seconds: float, seed: int = 0) -> str:
+        """Extend a short ABC score to the requested duration by repeating sections."""
+        try:
+            import abc_plan
+        except Exception as exc:
+            logger.warning("GroovaMusic: ABC plan utilities unavailable (%s); using ABC unchanged", exc)
+            return abc_text
+        try:
+            score = abc_plan.parse_abc(abc_text)
+            current = float(abc_plan.compute_sections_duration(score.sections, score.bpm))
+            if not score.sections or current <= 0.0:
+                logger.warning("GroovaMusic: could not determine the ABC plan duration; using ABC unchanged")
+                return abc_text
+            if current >= target_seconds - 0.5:
+                logger.info("GroovaMusic: ABC plan covers %.2f s (requested %.2f s)", current, target_seconds)
+                return abc_text
+            bucket = abc_plan.build_song_bucket([score])
+            sections = abc_plan.extend_sections_to_duration(
+                score.sections,
+                float(target_seconds),
+                score.bpm,
+                bucket,
+                "off",
+                0,
+                int(seed) & 0x7FFFFFFF,
+                allow_trim=True,
+            )
+            extended_seconds = float(abc_plan.compute_sections_duration(sections, score.bpm))
+            extended_abc = abc_plan.serialize_score(
+                sections,
+                tune_index=score.tune_index,
+                title=score.title,
+                unit_denom=score.unit_denom,
+                bpm=score.bpm,
+            )
+            logger.info(
+                "GroovaMusic: ABC plan was %.2f s for a %.2f s target; extended to %.2f s",
+                current, target_seconds, extended_seconds,
+            )
+            return extended_abc
+        except Exception as exc:
+            logger.warning("GroovaMusic: could not extend the ABC plan (%s); using ABC unchanged", exc)
+            return abc_text
+
     def _decode_abc(self, tokens) -> str:
         tokens = [int(t) for t in tokens]
         if not tokens:
@@ -732,14 +776,12 @@ class GroovaEngine:
         apg_norm_threshold: float = 0.0,
         normalize: bool = True,
         duration: float = 0.0,
+        auto_abc_for_duration: bool = True,
         progress_callback=None,
     ):
         with self.run_lock, torch.inference_mode():
             started = time.perf_counter()
             abc_text = (abc or "").strip()
-            cot_enabled = bool(cot) and not abc_text
-            if cot_enabled and not self.config.abc_enabled:
-                raise ValueError("This GroovaMusic checkpoint was not trained with ABC support")
 
             # A positive duration (seconds) forces exactly that many 0.16 s patches by
             # holding the stop predictor until the target is reached. duration == 0 keeps
@@ -760,8 +802,51 @@ class GroovaEngine:
                 if effective_min_len >= effective_max_len:
                     effective_min_len = max(0, effective_max_len - 1)
 
+            # Forcing a song past the model's natural stop predictor produces degraded
+            # audio. In duration mode, make sure an ABC musical plan covers the whole
+            # requested length: generate one if none was provided, and extend a short
+            # plan by repeating its verse/interlude sections.
+            if requested_duration > 0.0 and auto_abc_for_duration and self.config.abc_enabled:
+                if not abc_text:
+                    prefix_len = len(self.model._tokenize_style_prompt(style_prompt or ""))
+                    lyrics_len = len(self._lyrics_ids(lyrics or ""))
+                    available_abc_tokens = int(self.config.max_length) - prefix_len - lyrics_len - 1 - 2 - effective_max_len
+                    if available_abc_tokens < 1:
+                        raise ValueError(
+                            f"Requested duration ({requested_duration:.2f} s = {effective_max_len} patches) leaves no room "
+                            f"for an ABC plan inside the model's max_length={self.config.max_length} token budget. "
+                            "Shorten the duration, style prompt or lyrics, or raise max_length and abc_max_tokens."
+                        )
+                    plan_max_tokens = min(int(abc_max_tokens), available_abc_tokens)
+                    if plan_max_tokens < int(abc_max_tokens):
+                        logger.info(
+                            "GroovaMusic: reducing ABC plan budget from %d to %d tokens to fit the %.2f s duration",
+                            int(abc_max_tokens), plan_max_tokens, requested_duration,
+                        )
+                    logger.info("GroovaMusic: duration mode: generating an ABC plan for %.2f s...", requested_duration)
+                    abc_text = (
+                        self.generate_abc(
+                            style_prompt=style_prompt or "",
+                            lyrics=lyrics or "",
+                            seed=int(seed),
+                            max_tokens=max(1, plan_max_tokens),
+                            temperature=float(abc_temperature),
+                            top_p=float(abc_top_p),
+                            audio_budget=effective_max_len,
+                        )
+                        or ""
+                    ).strip()
+                    if not abc_text:
+                        logger.warning("GroovaMusic: ABC generation returned an empty score; continuing without ABC")
+                if abc_text:
+                    abc_text = self._extend_abc_to_duration(abc_text, requested_duration, seed=int(seed))
+
+            cot_enabled = bool(cot) and not abc_text
+            if cot_enabled and not self.config.abc_enabled:
+                raise ValueError("This GroovaMusic checkpoint was not trained with ABC support")
+
             if abc_text:
-                logger.info("GroovaMusic: using the provided ABC score; generating song (max %d patches = %.1f s)...", effective_max_len, effective_max_len * 0.16)
+                logger.info("GroovaMusic: generating song with ABC plan (max %d patches = %.1f s)...", effective_max_len, effective_max_len * 0.16)
             elif cot_enabled:
                 logger.info("GroovaMusic: writing ABC score (max %d tokens), then generating song (max %d patches = %.1f s)...", int(abc_max_tokens), effective_max_len, effective_max_len * 0.16)
             else:

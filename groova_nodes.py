@@ -231,6 +231,20 @@ class GroovaMusicGenerate(io.ComfyNode):
                         "Leave empty to generate without ABC, or enable cot to let the model write the score."
                     ),
                 ),
+                io.Float.Input(
+                    "duration",
+                    default=0.0,
+                    min=0.0,
+                    max=1440.0,
+                    step=0.1,
+                    tooltip=(
+                        "Target song length in seconds. 0 = automatic: generation runs until the model's stop "
+                        "predictor fires (max_len is only an upper bound, so songs can end early). "
+                        "Any value > 0 (for example 180 = 3:00) forces exactly that duration by overriding the "
+                        "stop predictor, clamped to the model's token budget. Accepts a FLOAT connection, "
+                        "e.g. the 'duration' output of MusicModel-ABC-REM or a float primitive."
+                    ),
+                ),
                 io.Boolean.Input(
                     "cot",
                     default=False,
@@ -349,18 +363,18 @@ class GroovaMusicGenerate(io.ComfyNode):
                     advanced=True,
                     tooltip="Peak-normalize the waveform, matching the reference infer.py output.",
                 ),
-                io.Float.Input(
-                    "duration",
-                    default=0.0,
-                    min=0.0,
-                    max=1440.0,
-                    step=0.1,
+                io.Boolean.Input(
+                    "auto_abc_for_duration",
+                    default=True,
+                    advanced=True,
+                    label_on="auto ABC plan",
+                    label_off="off",
                     tooltip=(
-                        "Target song length in seconds. 0 = automatic: generation runs until the model's stop "
-                        "predictor fires (max_len is only an upper bound, so songs can end early). "
-                        "Any value > 0 (for example 180 = 3:00) forces exactly that duration by overriding the "
-                        "stop predictor, clamped to the model's token budget. Accepts a FLOAT connection, "
-                        "e.g. the 'duration' output of MusicModel-ABC-REM or a float primitive."
+                        "Used when duration > 0. Forced generation past the model's natural stop predictor degrades "
+                        "into noise after a while. With this enabled, if no ABC score is connected one is generated, "
+                        "and a short ABC plan is extended (repeating its verse/interlude sections) to cover the full "
+                        "requested duration, keeping long songs coherent. Disable for the old raw forced-duration "
+                        "behaviour."
                     ),
                 ),
             ],
@@ -378,6 +392,7 @@ class GroovaMusicGenerate(io.ComfyNode):
         style_prompt,
         lyrics,
         abc="",
+        duration=0.0,
         cot=False,
         seed=42,
         max_len=2500,
@@ -393,7 +408,7 @@ class GroovaMusicGenerate(io.ComfyNode):
         apg_momentum=-0.5,
         apg_norm_threshold=0.0,
         normalize=True,
-        duration=0.0,
+        auto_abc_for_duration=True,
     ) -> io.NodeOutput:
         engine: GroovaEngine = resolve_engine(groova_model)
         waveform, abc_used, duration_seconds = engine.generate_audio(
@@ -416,6 +431,7 @@ class GroovaMusicGenerate(io.ComfyNode):
             apg_norm_threshold=float(apg_norm_threshold),
             normalize=bool(normalize),
             duration=float(duration or 0.0),
+            auto_abc_for_duration=bool(auto_abc_for_duration),
         )
         audio = {"waveform": waveform, "sample_rate": 48000}
         return io.NodeOutput(audio, abc_used, float(duration_seconds))
