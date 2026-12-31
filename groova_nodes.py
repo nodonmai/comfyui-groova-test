@@ -137,6 +137,19 @@ class GroovaMusicGenerateABC(io.ComfyNode):
                     placeholder="[verse]\n...\n[chorus]\n...",
                     tooltip="Structured lyrics. Section tags such as [intro], [verse], [chorus] are supported.",
                 ),
+                io.Float.Input(
+                    "duration",
+                    default=120.0,
+                    min=1.0,
+                    max=1440.0,
+                    step=0.1,
+                    tooltip=(
+                        "Target song duration in seconds. Converted to round(duration / 0.16) acoustic patches and "
+                        "used to check that prompt + ABC + audio fit the model's combined token limit. The node "
+                        "outputs the matching 'max_len' (patches) and 'duration' (seconds, rounded to a patch "
+                        "boundary) for GroovaMusic Generate."
+                    ),
+                ),
                 io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
                 io.Int.Input(
                     "max_tokens",
@@ -163,24 +176,24 @@ class GroovaMusicGenerateABC(io.ComfyNode):
                     advanced=True,
                     tooltip="ABC nucleus sampling top-p.",
                 ),
-                io.Int.Input(
-                    "audio_budget",
-                    default=2500,
-                    min=1,
-                    max=9000,
-                    advanced=True,
-                    tooltip=(
-                        "Audio patch budget (max_len) you intend to pass to GroovaMusic Generate. "
-                        "Used to check that prompt + ABC + audio fit the model's combined token limit."
-                    ),
+            ],
+            outputs=[
+                io.String.Output(display_name="abc"),
+                io.Int.Output(
+                    display_name="max_len",
+                    tooltip="Effective audio budget in acoustic patches; connect to GroovaMusic Generate's max_len.",
+                ),
+                io.Float.Output(
+                    display_name="duration",
+                    tooltip="Effective duration in seconds (max_len × 0.16); connect to GroovaMusic Generate's duration.",
                 ),
             ],
-            outputs=[io.String.Output(display_name="abc")],
         )
 
     @classmethod
-    def execute(cls, groova_model, style_prompt, lyrics, seed, max_tokens, temperature=0.8, top_p=0.95, audio_budget=2500) -> io.NodeOutput:
+    def execute(cls, groova_model, style_prompt, lyrics, duration=120.0, seed=42, max_tokens=3000, temperature=0.8, top_p=0.95) -> io.NodeOutput:
         engine: GroovaEngine = resolve_engine(groova_model)
+        budget = max(1, int(round(float(duration) / 0.16)))
         abc = engine.generate_abc(
             style_prompt=style_prompt or "",
             lyrics=lyrics or "",
@@ -188,9 +201,9 @@ class GroovaMusicGenerateABC(io.ComfyNode):
             max_tokens=int(max_tokens),
             temperature=float(temperature),
             top_p=float(top_p),
-            audio_budget=int(audio_budget),
+            audio_budget=budget,
         )
-        return io.NodeOutput(abc)
+        return io.NodeOutput(abc, budget, float(budget) * 16.0 / 100.0)
 
 
 class GroovaMusicGenerate(io.ComfyNode):
@@ -228,7 +241,20 @@ class GroovaMusicGenerate(io.ComfyNode):
                     tooltip=(
                         "Optional ABC score used as a musical plan. If non-empty it takes precedence over the "
                         "cot toggle. Wire it from GroovaMusic Generate ABC or type/paste your own score. "
-                        "Leave empty to generate without ABC, or enable cot to let the model write the score."
+                        "Leave empty to let duration mode or cot generate a score automatically."
+                    ),
+                ),
+                io.Boolean.Input(
+                    "auto_abc_for_duration",
+                    default=True,
+                    label_on="auto ABC plan",
+                    label_off="off",
+                    tooltip=(
+                        "Used when duration > 0. Forced generation past the model's natural stop predictor degrades "
+                        "into noise after a while. With this enabled, if no ABC score is connected one is generated, "
+                        "and a short ABC plan is extended (repeating its verse/interlude sections) to cover the full "
+                        "requested duration, keeping long songs coherent. Disable for the old raw forced-duration "
+                        "behaviour."
                     ),
                 ),
                 io.Float.Input(
@@ -240,10 +266,50 @@ class GroovaMusicGenerate(io.ComfyNode):
                     tooltip=(
                         "Target song length in seconds. 0 = automatic: generation runs until the model's stop "
                         "predictor fires (max_len is only an upper bound, so songs can end early). "
-                        "Any value > 0 (for example 180 = 3:00) forces exactly that duration by overriding the "
-                        "stop predictor, clamped to the model's token budget. Accepts a FLOAT connection, "
-                        "e.g. the 'duration' output of MusicModel-ABC-REM or a float primitive."
+                        "Any value > 0 (for example 180 = 3:00) forces exactly that duration; max_len is then set "
+                        "internally to round(duration / 0.16) patches, so max_len does not need to be raised manually. "
+                        "Accepts a FLOAT connection, e.g. the 'duration' output of GroovaMusic Generate ABC, "
+                        "MusicModel-ABC-REM, or a float primitive."
                     ),
+                ),
+                io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+                io.Int.Input(
+                    "steps",
+                    default=12,
+                    min=1,
+                    max=200,
+                    tooltip=(
+                        "Flow-matching sampling steps per acoustic patch (0.16 s). 12 is a good fast default; "
+                        "the upstream reference uses 40 for maximum detail, at roughly 3× the per-patch cost."
+                    ),
+                ),
+                io.Float.Input(
+                    "cfg_value",
+                    default=1.5,
+                    min=0.0,
+                    max=20.0,
+                    step=0.01,
+                    tooltip="Classifier-free guidance scale for the flow head.",
+                ),
+                io.Int.Input(
+                    "max_len",
+                    default=2500,
+                    min=1,
+                    max=9000,
+                    tooltip=(
+                        "Upper bound on acoustic patches when duration = 0 (1 patch = 0.16 s; 2500 patches = 400 s, "
+                        "the upstream default budget). The stop predictor may end earlier. Ignored when duration > 0, "
+                        "because duration sets the patch budget automatically. Connect GroovaMusic Generate ABC's "
+                        "'max_len' output here to keep the ABC budget in sync."
+                    ),
+                ),
+                io.Int.Input(
+                    "min_len",
+                    default=10,
+                    min=0,
+                    max=8999,
+                    advanced=True,
+                    tooltip="Minimum number of acoustic patches before the model may stop. Ignored when duration > 0.",
                 ),
                 io.Boolean.Input(
                     "cot",
@@ -255,47 +321,13 @@ class GroovaMusicGenerate(io.ComfyNode):
                         "writes an ABC score and then uses it to guide the audio. Ignored when 'abc' is provided."
                     ),
                 ),
-                io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
-                io.Int.Input(
-                    "max_len",
-                    default=2500,
-                    min=1,
-                    max=9000,
-                    tooltip=(
-                        "Upper bound on the number of acoustic patches to generate. Each patch is 0.16 s "
-                        "(2500 patches = 400 s). The stop predictor may end earlier; ignored when duration > 0."
-                    ),
-                ),
-                io.Int.Input(
-                    "inference_timesteps",
-                    default=40,
-                    min=1,
-                    max=200,
-                    tooltip="Flow-matching sampling steps per acoustic patch. 40 is the reference default.",
-                ),
-                io.Float.Input(
-                    "cfg_value",
-                    default=1.5,
-                    min=0.0,
-                    max=20.0,
-                    step=0.01,
-                    tooltip="Classifier-free guidance scale for the flow head.",
-                ),
-                io.Int.Input(
-                    "min_len",
-                    default=10,
-                    min=0,
-                    max=8999,
-                    advanced=True,
-                    tooltip="Minimum number of acoustic patches before the model may stop. Ignored when duration > 0.",
-                ),
                 io.Int.Input(
                     "abc_max_tokens",
                     default=3000,
                     min=1,
                     max=8192,
                     advanced=True,
-                    tooltip="Maximum ABC tokens when cot generates the score automatically.",
+                    tooltip="Maximum ABC tokens when the model writes the score (cot or duration auto ABC plan).",
                 ),
                 io.Float.Input(
                     "abc_temperature",
@@ -304,7 +336,7 @@ class GroovaMusicGenerate(io.ComfyNode):
                     max=5.0,
                     step=0.01,
                     advanced=True,
-                    tooltip="ABC sampling temperature when cot generates the score automatically.",
+                    tooltip="ABC sampling temperature when the model writes the score (0 = greedy).",
                 ),
                 io.Float.Input(
                     "abc_top_p",
@@ -313,7 +345,7 @@ class GroovaMusicGenerate(io.ComfyNode):
                     max=1.0,
                     step=0.01,
                     advanced=True,
-                    tooltip="ABC top-p when cot generates the score automatically.",
+                    tooltip="ABC nucleus sampling top-p when the model writes the score.",
                 ),
                 io.Boolean.Input(
                     "use_cfg_zero_star",
@@ -363,20 +395,6 @@ class GroovaMusicGenerate(io.ComfyNode):
                     advanced=True,
                     tooltip="Peak-normalize the waveform, matching the reference infer.py output.",
                 ),
-                io.Boolean.Input(
-                    "auto_abc_for_duration",
-                    default=True,
-                    advanced=True,
-                    label_on="auto ABC plan",
-                    label_off="off",
-                    tooltip=(
-                        "Used when duration > 0. Forced generation past the model's natural stop predictor degrades "
-                        "into noise after a while. With this enabled, if no ABC score is connected one is generated, "
-                        "and a short ABC plan is extended (repeating its verse/interlude sections) to cover the full "
-                        "requested duration, keeping long songs coherent. Disable for the old raw forced-duration "
-                        "behaviour."
-                    ),
-                ),
             ],
             outputs=[
                 io.Audio.Output(display_name="audio"),
@@ -392,13 +410,14 @@ class GroovaMusicGenerate(io.ComfyNode):
         style_prompt,
         lyrics,
         abc="",
+        auto_abc_for_duration=True,
         duration=0.0,
-        cot=False,
         seed=42,
-        max_len=2500,
-        inference_timesteps=40,
+        steps=12,
         cfg_value=1.5,
+        max_len=2500,
         min_len=10,
+        cot=False,
         abc_max_tokens=3000,
         abc_temperature=0.8,
         abc_top_p=0.95,
@@ -408,7 +427,6 @@ class GroovaMusicGenerate(io.ComfyNode):
         apg_momentum=-0.5,
         apg_norm_threshold=0.0,
         normalize=True,
-        auto_abc_for_duration=True,
     ) -> io.NodeOutput:
         engine: GroovaEngine = resolve_engine(groova_model)
         waveform, abc_used, duration_seconds = engine.generate_audio(
@@ -419,7 +437,7 @@ class GroovaMusicGenerate(io.ComfyNode):
             seed=int(seed),
             max_len=int(max_len),
             min_len=int(min_len),
-            inference_timesteps=int(inference_timesteps),
+            steps=int(steps),
             cfg_value=float(cfg_value),
             abc_max_tokens=int(abc_max_tokens),
             abc_temperature=float(abc_temperature),

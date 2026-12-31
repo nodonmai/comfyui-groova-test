@@ -1,5 +1,5 @@
 {
-  "id": "eb0dd4fb-7bcd-4c89-a58e-00de16b3ec67",
+  "id": "69a15a85-e453-4f31-acfd-76551ed7d507",
   "revision": 0,
   "last_node_id": 3,
   "last_link_id": 2,
@@ -82,7 +82,7 @@
       ],
       "size": [
         400,
-        644
+        668
       ],
       "flags": {},
       "order": 1,
@@ -127,11 +127,20 @@
           "link": null
         },
         {
-          "localized_name": "cot",
-          "name": "cot",
+          "localized_name": "auto_abc_for_duration",
+          "name": "auto_abc_for_duration",
           "type": "BOOLEAN",
           "widget": {
-            "name": "cot"
+            "name": "auto_abc_for_duration"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "duration",
+          "name": "duration",
+          "type": "FLOAT",
+          "widget": {
+            "name": "duration"
           },
           "link": null
         },
@@ -145,20 +154,11 @@
           "link": null
         },
         {
-          "localized_name": "max_len",
-          "name": "max_len",
+          "localized_name": "steps",
+          "name": "steps",
           "type": "INT",
           "widget": {
-            "name": "max_len"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "inference_timesteps",
-          "name": "inference_timesteps",
-          "type": "INT",
-          "widget": {
-            "name": "inference_timesteps"
+            "name": "steps"
           },
           "link": null
         },
@@ -172,11 +172,29 @@
           "link": null
         },
         {
+          "localized_name": "max_len",
+          "name": "max_len",
+          "type": "INT",
+          "widget": {
+            "name": "max_len"
+          },
+          "link": null
+        },
+        {
           "localized_name": "min_len",
           "name": "min_len",
           "type": "INT",
           "widget": {
             "name": "min_len"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "cot",
+          "name": "cot",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "cot"
           },
           "link": null
         },
@@ -260,15 +278,6 @@
             "name": "normalize"
           },
           "link": null
-        },
-        {
-          "localized_name": "duration",
-          "name": "duration",
-          "type": "FLOAT",
-          "widget": {
-            "name": "duration"
-          },
-          "link": null
         }
       ],
       "outputs": [
@@ -298,13 +307,15 @@
         "A smooth and soulful R&B track with a relaxed groove, featuring warm electric piano chords, soft bassline, and subtle jazz-infused drum patterns.",
         "[verse]\nWalking down the empty avenue tonight\nNeon reflections flicker in the rain\n\n[chorus]\nTurn the music up and let it play\nWe can dance the silence all away",
         "",
-        false,
+        true,
+        120,
         42,
         "randomize",
-        2500,
-        40,
+        12,
         1.5,
+        2500,
         10,
+        false,
         3000,
         0.8,
         0.95,
@@ -313,20 +324,21 @@
         0,
         -0.5,
         0,
-        true,
-        120
+        true
       ],
       "widgets_values_named": {
         "style_prompt": "A smooth and soulful R&B track with a relaxed groove, featuring warm electric piano chords, soft bassline, and subtle jazz-infused drum patterns.",
         "lyrics": "[verse]\nWalking down the empty avenue tonight\nNeon reflections flicker in the rain\n\n[chorus]\nTurn the music up and let it play\nWe can dance the silence all away",
         "abc": "",
-        "cot": false,
+        "auto_abc_for_duration": true,
+        "duration": 120,
         "seed": 42,
         "control_after_generate": "randomize",
-        "max_len": 2500,
-        "inference_timesteps": 40,
+        "steps": 12,
         "cfg_value": 1.5,
+        "max_len": 2500,
         "min_len": 10,
+        "cot": false,
         "abc_max_tokens": 3000,
         "abc_temperature": 0.8,
         "abc_top_p": 0.95,
@@ -335,8 +347,7 @@
         "apg_eta": 0,
         "apg_momentum": -0.5,
         "apg_norm_threshold": 0,
-        "normalize": true,
-        "duration": 120
+        "normalize": true
       }
     },
     {
@@ -433,10 +444,10 @@
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.5,
+      "scale": 0.75,
       "offset": [
-        270,
-        -10
+        -822.6177734375,
+        30
       ]
     }
   },

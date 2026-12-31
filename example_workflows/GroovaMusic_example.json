@@ -1,8 +1,8 @@
 {
-  "id": "472b1162-caa3-45c5-b49e-453a64220931",
+  "id": "6e5a5675-13b6-4949-888b-b5f87e082bcb",
   "revision": 0,
   "last_node_id": 5,
-  "last_link_id": 5,
+  "last_link_id": 7,
   "nodes": [
     {
       "id": 1,
@@ -83,7 +83,7 @@
       ],
       "size": [
         400,
-        286
+        326
       ],
       "flags": {},
       "order": 1,
@@ -115,6 +115,15 @@
           "type": "STRING",
           "widget": {
             "name": "lyrics"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "duration",
+          "name": "duration",
+          "type": "FLOAT",
+          "widget": {
+            "name": "duration"
           },
           "link": null
         },
@@ -153,15 +162,6 @@
             "name": "top_p"
           },
           "link": null
-        },
-        {
-          "localized_name": "audio_budget",
-          "name": "audio_budget",
-          "type": "INT",
-          "widget": {
-            "name": "audio_budget"
-          },
-          "link": null
         }
       ],
       "outputs": [
@@ -172,28 +172,44 @@
           "links": [
             3
           ]
+        },
+        {
+          "localized_name": "max_len",
+          "name": "max_len",
+          "type": "INT",
+          "links": [
+            5
+          ]
+        },
+        {
+          "localized_name": "duration",
+          "name": "duration",
+          "type": "FLOAT",
+          "links": [
+            4
+          ]
         }
       ],
-      "title": "Write ABC Score (optional)",
+      "title": "Write ABC Score",
       "widgets_values": [
         "A smooth and soulful R&B track with a relaxed groove, featuring warm electric piano chords, soft bassline, and subtle jazz-infused drum patterns.",
         "[verse]\nWalking down the empty avenue tonight\nNeon reflections flicker in the rain\n\n[chorus]\nTurn the music up and let it play\nWe can dance the silence all away",
+        120,
         42,
         "randomize",
         3000,
         0.8,
-        0.95,
-        2500
+        0.95
       ],
       "widgets_values_named": {
         "style_prompt": "A smooth and soulful R&B track with a relaxed groove, featuring warm electric piano chords, soft bassline, and subtle jazz-infused drum patterns.",
         "lyrics": "[verse]\nWalking down the empty avenue tonight\nNeon reflections flicker in the rain\n\n[chorus]\nTurn the music up and let it play\nWe can dance the silence all away",
+        "duration": 120,
         "seed": 42,
         "control_after_generate": "randomize",
         "max_tokens": 3000,
         "temperature": 0.8,
-        "top_p": 0.95,
-        "audio_budget": 2500
+        "top_p": 0.95
       }
     },
     {
@@ -205,7 +221,7 @@
       ],
       "size": [
         400,
-        644
+        668
       ],
       "flags": {},
       "order": 2,
@@ -250,13 +266,22 @@
           "link": 3
         },
         {
-          "localized_name": "cot",
-          "name": "cot",
+          "localized_name": "auto_abc_for_duration",
+          "name": "auto_abc_for_duration",
           "type": "BOOLEAN",
           "widget": {
-            "name": "cot"
+            "name": "auto_abc_for_duration"
           },
           "link": null
+        },
+        {
+          "localized_name": "duration",
+          "name": "duration",
+          "type": "FLOAT",
+          "widget": {
+            "name": "duration"
+          },
+          "link": 4
         },
         {
           "localized_name": "seed",
@@ -268,20 +293,11 @@
           "link": null
         },
         {
-          "localized_name": "max_len",
-          "name": "max_len",
+          "localized_name": "steps",
+          "name": "steps",
           "type": "INT",
           "widget": {
-            "name": "max_len"
-          },
-          "link": null
-        },
-        {
-          "localized_name": "inference_timesteps",
-          "name": "inference_timesteps",
-          "type": "INT",
-          "widget": {
-            "name": "inference_timesteps"
+            "name": "steps"
           },
           "link": null
         },
@@ -295,11 +311,29 @@
           "link": null
         },
         {
+          "localized_name": "max_len",
+          "name": "max_len",
+          "type": "INT",
+          "widget": {
+            "name": "max_len"
+          },
+          "link": 5
+        },
+        {
           "localized_name": "min_len",
           "name": "min_len",
           "type": "INT",
           "widget": {
             "name": "min_len"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "cot",
+          "name": "cot",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "cot"
           },
           "link": null
         },
@@ -383,15 +417,6 @@
             "name": "normalize"
           },
           "link": null
-        },
-        {
-          "localized_name": "duration",
-          "name": "duration",
-          "type": "FLOAT",
-          "widget": {
-            "name": "duration"
-          },
-          "link": null
         }
       ],
       "outputs": [
@@ -400,7 +425,7 @@
           "name": "audio",
           "type": "AUDIO",
           "links": [
-            4
+            6
           ]
         },
         {
@@ -408,7 +433,7 @@
           "name": "abc",
           "type": "STRING",
           "links": [
-            5
+            7
           ]
         },
         {
@@ -423,13 +448,15 @@
         "A smooth and soulful R&B track with a relaxed groove, featuring warm electric piano chords, soft bassline, and subtle jazz-infused drum patterns.",
         "[verse]\nWalking down the empty avenue tonight\nNeon reflections flicker in the rain\n\n[chorus]\nTurn the music up and let it play\nWe can dance the silence all away",
         "",
-        false,
+        true,
+        0,
         42,
         "randomize",
-        2500,
-        40,
+        12,
         1.5,
+        2500,
         10,
+        false,
         3000,
         0.8,
         0.95,
@@ -438,20 +465,21 @@
         0,
         -0.5,
         0,
-        true,
-        120
+        true
       ],
       "widgets_values_named": {
         "style_prompt": "A smooth and soulful R&B track with a relaxed groove, featuring warm electric piano chords, soft bassline, and subtle jazz-infused drum patterns.",
         "lyrics": "[verse]\nWalking down the empty avenue tonight\nNeon reflections flicker in the rain\n\n[chorus]\nTurn the music up and let it play\nWe can dance the silence all away",
         "abc": "",
-        "cot": false,
+        "auto_abc_for_duration": true,
+        "duration": 0,
         "seed": 42,
         "control_after_generate": "randomize",
-        "max_len": 2500,
-        "inference_timesteps": 40,
+        "steps": 12,
         "cfg_value": 1.5,
+        "max_len": 2500,
         "min_len": 10,
+        "cot": false,
         "abc_max_tokens": 3000,
         "abc_temperature": 0.8,
         "abc_top_p": 0.95,
@@ -460,8 +488,7 @@
         "apg_eta": 0,
         "apg_momentum": -0.5,
         "apg_norm_threshold": 0,
-        "normalize": true,
-        "duration": 120
+        "normalize": true
       }
     },
     {
@@ -487,7 +514,7 @@
           "localized_name": "audio",
           "name": "audio",
           "type": "AUDIO",
-          "link": 4
+          "link": 6
         },
         {
           "localized_name": "filename_prefix",
@@ -559,7 +586,7 @@
           "localized_name": "source",
           "name": "source",
           "type": "*",
-          "link": 5
+          "link": 7
         }
       ],
       "outputs": [
@@ -602,6 +629,22 @@
     ],
     [
       4,
+      2,
+      2,
+      3,
+      5,
+      "FLOAT"
+    ],
+    [
+      5,
+      2,
+      1,
+      3,
+      9,
+      "INT"
+    ],
+    [
+      6,
       3,
       0,
       4,
@@ -609,7 +652,7 @@
       "AUDIO"
     ],
     [
-      5,
+      7,
       3,
       1,
       5,
@@ -621,10 +664,10 @@
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.5,
+      "scale": 0.75,
       "offset": [
-        270,
-        -10
+        -822.6177734375,
+        30
       ]
     }
   },
