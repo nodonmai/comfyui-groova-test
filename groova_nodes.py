@@ -1,0 +1,431 @@
+"""ComfyUI nodes for GroovaMusic Producer (text + lyrics + optional ABC -> 48 kHz stereo audio)."""
+
+from __future__ import annotations
+
+import logging
+
+from typing_extensions import override
+
+try:
+    from comfy_api.latest import ComfyExtension, io
+except ImportError:  # pragma: no cover
+    raise RuntimeError("comfyui-groova-test requires a recent ComfyUI build with the comfy_api V3 interface")
+
+from groova_engine import (
+    GroovaEngine,
+    fingerprint_selection,
+    list_groova_models,
+    list_groova_vaes,
+    load_engine_cached,
+    resolve_engine,
+)
+
+logger = logging.getLogger("GroovaMusic")
+
+NO_MODEL = "<no GroovaMusic checkpoint found>"
+NO_VAE = "<no GroovaMusic MSVAE found>"
+
+GroovaModelType = io.Custom("GROOVA_MODEL")
+
+
+def _require_selection(model_name: str, vae_name: str):
+    if model_name == NO_MODEL or not model_name:
+        raise FileNotFoundError(
+            "No GroovaMusic checkpoint was found in ComfyUI's models/checkpoints or models/diffusion_models "
+            "folders. Download the Hugging Face repo inclusionAI/GroovaMusic and place the 'groova' folder "
+            "(model.safetensors, config.json, tokenizer.json, tokenizer_config.json) under "
+            "models/diffusion_models/ (or models/checkpoints/), for example "
+            "models/diffusion_models/GroovaMusic/groova/model.safetensors."
+        )
+    if vae_name == NO_VAE or not vae_name:
+        raise FileNotFoundError(
+            "No GroovaMusic MSVAE decoder was found in ComfyUI's models/vae folder. Place the repository's "
+            "'msvae' folder (model.safetensors + bigvgan_v2_48khz_25hz_base_vae64.json) under models/vae/, "
+            "for example models/vae/GroovaMusic/msvae/model.safetensors."
+        )
+
+
+class GroovaMusicLoader(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        models = list_groova_models()
+        vaes = list_groova_vaes()
+        model_options = models or [NO_MODEL]
+        vae_options = vaes or [NO_VAE]
+        return io.Schema(
+            node_id="GroovaMusicLoader",
+            display_name="GroovaMusic Model Loader",
+            category="audio/groova",
+            description=(
+                "Loads the GroovaMusic Producer model and its MSVAE waveform decoder. "
+                "The checkpoint and VAE are cached and reused across prompts."
+            ),
+            inputs=[
+                io.Combo.Input(
+                    "model_name",
+                    options=model_options,
+                    default=model_options[0],
+                    tooltip=(
+                        "GroovaMusic Producer checkpoint (model.safetensors with config.json, tokenizer.json and "
+                        "tokenizer_config.json next to it). Scans both models/checkpoints and "
+                        "models/diffusion_models (including models/unet and extra model paths)."
+                    ),
+                ),
+                io.Combo.Input(
+                    "vae_name",
+                    options=vae_options,
+                    default=vae_options[0],
+                    tooltip=(
+                        "GroovaMusic MSVAE decoder from models/vae (model.safetensors with "
+                        "bigvgan_v2_48khz_25hz_base_vae64.json next to it)."
+                    ),
+                ),
+                io.Boolean.Input(
+                    "compile_flow",
+                    default=True,
+                    label_on="torch.compile",
+                    label_off="eager",
+                    advanced=True,
+                    tooltip=(
+                        "Compile the flow-matching head with torch.compile (max-autotune, no CUDA graphs). Much faster "
+                        "generation after a one-time compile/autotune on the first run after loading (about 1-2 "
+                        "minutes). Falls back to eager automatically if compilation fails. Disable to avoid the "
+                        "compile step."
+                    ),
+                ),
+            ],
+            outputs=[GroovaModelType.Output(display_name="groova_model")],
+        )
+
+    @classmethod
+    def execute(cls, model_name, vae_name, compile_flow=True) -> io.NodeOutput:
+        _require_selection(model_name, vae_name)
+        engine, reused = load_engine_cached(model_name, vae_name, bool(compile_flow))
+        logger.info("GroovaMusic: loader %s model=%s vae=%s", "reused" if reused else "loaded", model_name, vae_name)
+        return io.NodeOutput(engine)
+
+    @classmethod
+    def fingerprint_inputs(cls, model_name, vae_name, compile_flow=True):
+        # Re-run the loader when the selected files change on disk.
+        return (model_name, vae_name, bool(compile_flow), fingerprint_selection(model_name, vae_name))
+
+
+class GroovaMusicGenerateABC(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GroovaMusicGenerateABC",
+            display_name="GroovaMusic Generate ABC",
+            category="audio/groova",
+            description=(
+                "Generates an ABC notation score with the GroovaMusic language model (chain-of-thought). "
+                "Connect the output to the 'abc' input of GroovaMusic Generate, or edit the score first."
+            ),
+            inputs=[
+                GroovaModelType.Input("groova_model", tooltip="Output of GroovaMusic Model Loader."),
+                io.String.Input(
+                    "style_prompt",
+                    multiline=True,
+                    default="",
+                    placeholder="Describe genre, mood, instrumentation, vocal style...",
+                    tooltip="Style prompt used to condition the ABC score (and later the audio).",
+                ),
+                io.String.Input(
+                    "lyrics",
+                    multiline=True,
+                    default="",
+                    placeholder="[verse]\n...\n[chorus]\n...",
+                    tooltip="Structured lyrics. Section tags such as [intro], [verse], [chorus] are supported.",
+                ),
+                io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+                io.Int.Input(
+                    "max_tokens",
+                    default=3000,
+                    min=1,
+                    max=8192,
+                    tooltip="Maximum number of ABC tokens to generate (the checkpoint allows up to 8192).",
+                ),
+                io.Float.Input(
+                    "temperature",
+                    default=0.8,
+                    min=0.0,
+                    max=5.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="ABC sampling temperature (0 = greedy).",
+                ),
+                io.Float.Input(
+                    "top_p",
+                    default=0.95,
+                    min=0.01,
+                    max=1.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="ABC nucleus sampling top-p.",
+                ),
+                io.Int.Input(
+                    "audio_budget",
+                    default=2500,
+                    min=1,
+                    max=9000,
+                    advanced=True,
+                    tooltip=(
+                        "Audio patch budget (max_len) you intend to pass to GroovaMusic Generate. "
+                        "Used to check that prompt + ABC + audio fit the model's combined token limit."
+                    ),
+                ),
+            ],
+            outputs=[io.String.Output(display_name="abc")],
+        )
+
+    @classmethod
+    def execute(cls, groova_model, style_prompt, lyrics, seed, max_tokens, temperature=0.8, top_p=0.95, audio_budget=2500) -> io.NodeOutput:
+        engine: GroovaEngine = resolve_engine(groova_model)
+        abc = engine.generate_abc(
+            style_prompt=style_prompt or "",
+            lyrics=lyrics or "",
+            seed=int(seed),
+            max_tokens=int(max_tokens),
+            temperature=float(temperature),
+            top_p=float(top_p),
+            audio_budget=int(audio_budget),
+        )
+        return io.NodeOutput(abc)
+
+
+class GroovaMusicGenerate(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="GroovaMusicGenerate",
+            display_name="GroovaMusic Generate",
+            category="audio/groova",
+            description=(
+                "Generates a full 48 kHz stereo song from a style prompt and structured lyrics. "
+                "Optionally follows an ABC score (provided directly or generated with chain-of-thought)."
+            ),
+            inputs=[
+                GroovaModelType.Input("groova_model", tooltip="Output of GroovaMusic Model Loader."),
+                io.String.Input(
+                    "style_prompt",
+                    multiline=True,
+                    default="",
+                    placeholder="Describe genre, mood, instrumentation, vocal style...",
+                    tooltip="Style prompt for the song.",
+                ),
+                io.String.Input(
+                    "lyrics",
+                    multiline=True,
+                    default="",
+                    placeholder="[verse]\n...\n[chorus]\n...",
+                    tooltip="Structured lyrics. Section tags such as [intro], [verse], [chorus] are supported.",
+                ),
+                io.String.Input(
+                    "abc",
+                    multiline=True,
+                    default="",
+                    placeholder="Optional ABC notation score (for example X:1\\nT:Title\\nM:4/4\\nL:1/8\\nK:C\\n...)",
+                    tooltip=(
+                        "Optional ABC score used as a musical plan. If non-empty it takes precedence over the "
+                        "cot toggle. Wire it from GroovaMusic Generate ABC or type/paste your own score. "
+                        "Leave empty to generate without ABC, or enable cot to let the model write the score."
+                    ),
+                ),
+                io.Boolean.Input(
+                    "cot",
+                    default=False,
+                    label_on="auto ABC",
+                    label_off="off",
+                    tooltip=(
+                        "Chain-of-thought ABC planning. When 'abc' is empty and this is enabled, the model first "
+                        "writes an ABC score and then uses it to guide the audio. Ignored when 'abc' is provided."
+                    ),
+                ),
+                io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+                io.Int.Input(
+                    "max_len",
+                    default=2500,
+                    min=1,
+                    max=9000,
+                    tooltip=(
+                        "Upper bound on the number of acoustic patches to generate. Each patch is 0.16 s "
+                        "(2500 patches = 400 s). The stop predictor may end earlier; ignored when duration > 0."
+                    ),
+                ),
+                io.Int.Input(
+                    "inference_timesteps",
+                    default=40,
+                    min=1,
+                    max=200,
+                    tooltip="Flow-matching sampling steps per acoustic patch. 40 is the reference default.",
+                ),
+                io.Float.Input(
+                    "cfg_value",
+                    default=1.5,
+                    min=0.0,
+                    max=20.0,
+                    step=0.01,
+                    tooltip="Classifier-free guidance scale for the flow head.",
+                ),
+                io.Int.Input(
+                    "min_len",
+                    default=10,
+                    min=0,
+                    max=8999,
+                    advanced=True,
+                    tooltip="Minimum number of acoustic patches before the model may stop. Ignored when duration > 0.",
+                ),
+                io.Int.Input(
+                    "abc_max_tokens",
+                    default=3000,
+                    min=1,
+                    max=8192,
+                    advanced=True,
+                    tooltip="Maximum ABC tokens when cot generates the score automatically.",
+                ),
+                io.Float.Input(
+                    "abc_temperature",
+                    default=0.8,
+                    min=0.0,
+                    max=5.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="ABC sampling temperature when cot generates the score automatically.",
+                ),
+                io.Float.Input(
+                    "abc_top_p",
+                    default=0.95,
+                    min=0.01,
+                    max=1.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="ABC top-p when cot generates the score automatically.",
+                ),
+                io.Boolean.Input(
+                    "use_cfg_zero_star",
+                    default=True,
+                    advanced=True,
+                    tooltip="Use CFG-Zero* optimization during the early flow-matching steps.",
+                ),
+                io.Float.Input(
+                    "apg_switch_ratio",
+                    default=0.5,
+                    min=0.0,
+                    max=1.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="Fraction of sampling steps using CFG before switching to APG guidance.",
+                ),
+                io.Float.Input(
+                    "apg_eta",
+                    default=0.0,
+                    min=0.0,
+                    max=2.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="APG parallel guidance weight.",
+                ),
+                io.Float.Input(
+                    "apg_momentum",
+                    default=-0.5,
+                    min=-2.0,
+                    max=2.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="APG momentum.",
+                ),
+                io.Float.Input(
+                    "apg_norm_threshold",
+                    default=0.0,
+                    min=0.0,
+                    max=100.0,
+                    step=0.01,
+                    advanced=True,
+                    tooltip="APG gradient norm threshold (0 disables).",
+                ),
+                io.Boolean.Input(
+                    "normalize",
+                    default=True,
+                    advanced=True,
+                    tooltip="Peak-normalize the waveform, matching the reference infer.py output.",
+                ),
+                io.Float.Input(
+                    "duration",
+                    default=0.0,
+                    min=0.0,
+                    max=1440.0,
+                    step=0.1,
+                    tooltip=(
+                        "Target song length in seconds. 0 = automatic: generation runs until the model's stop "
+                        "predictor fires (max_len is only an upper bound, so songs can end early). "
+                        "Any value > 0 (for example 180 = 3:00) forces exactly that duration by overriding the "
+                        "stop predictor, clamped to the model's token budget. Accepts a FLOAT connection, "
+                        "e.g. the 'duration' output of MusicModel-ABC-REM or a float primitive."
+                    ),
+                ),
+            ],
+            outputs=[
+                io.Audio.Output(display_name="audio"),
+                io.String.Output(display_name="abc"),
+                io.Float.Output(display_name="duration"),
+            ],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        groova_model,
+        style_prompt,
+        lyrics,
+        abc="",
+        cot=False,
+        seed=42,
+        max_len=2500,
+        inference_timesteps=40,
+        cfg_value=1.5,
+        min_len=10,
+        abc_max_tokens=3000,
+        abc_temperature=0.8,
+        abc_top_p=0.95,
+        use_cfg_zero_star=True,
+        apg_switch_ratio=0.5,
+        apg_eta=0.0,
+        apg_momentum=-0.5,
+        apg_norm_threshold=0.0,
+        normalize=True,
+        duration=0.0,
+    ) -> io.NodeOutput:
+        engine: GroovaEngine = resolve_engine(groova_model)
+        waveform, abc_used, duration_seconds = engine.generate_audio(
+            style_prompt=style_prompt or "",
+            lyrics=lyrics or "",
+            abc=abc or "",
+            cot=bool(cot),
+            seed=int(seed),
+            max_len=int(max_len),
+            min_len=int(min_len),
+            inference_timesteps=int(inference_timesteps),
+            cfg_value=float(cfg_value),
+            abc_max_tokens=int(abc_max_tokens),
+            abc_temperature=float(abc_temperature),
+            abc_top_p=float(abc_top_p),
+            use_cfg_zero_star=bool(use_cfg_zero_star),
+            apg_switch_ratio=float(apg_switch_ratio),
+            apg_eta=float(apg_eta),
+            apg_momentum=float(apg_momentum),
+            apg_norm_threshold=float(apg_norm_threshold),
+            normalize=bool(normalize),
+            duration=float(duration or 0.0),
+        )
+        audio = {"waveform": waveform, "sample_rate": 48000}
+        return io.NodeOutput(audio, abc_used, float(duration_seconds))
+
+
+class GroovaMusicExtension(ComfyExtension):
+    @override
+    async def get_node_list(self):
+        return [GroovaMusicLoader, GroovaMusicGenerateABC, GroovaMusicGenerate]
+
+
+async def comfy_entrypoint():
+    return GroovaMusicExtension()
