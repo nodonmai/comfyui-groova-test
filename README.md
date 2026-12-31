@@ -41,6 +41,8 @@ The node also takes in ABC notation, which means you can use ABC generating meth
 
 The node doesn't need any additional dependencies, aside those already included with ComfyUI 0.50.0.
 
+Compile option needs Triton (can be run without).
+
 ## Credits
 Original GroovaMusic team at inclusionAI for model release and original code.
 
