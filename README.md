@@ -52,4 +52,4 @@ DeepSeek V4.1 Flash 1214 for implementation as a ComfyUI node.
 
 This node is MIT License.
 
-Original GroovaMusic included as LICENSE.txt.
+Original GroovaMusic license included as LICENSE.txt.
