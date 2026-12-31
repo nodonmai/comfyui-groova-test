@@ -14,6 +14,8 @@ except ImportError:  # pragma: no cover
 from groova_engine import (
     GroovaEngine,
     fingerprint_selection,
+    is_groova_model_option,
+    is_groova_vae_option,
     list_groova_models,
     list_groova_vaes,
     load_engine_cached,
@@ -52,6 +54,10 @@ class GroovaMusicLoader(io.ComfyNode):
         vaes = list_groova_vaes()
         model_options = models or [NO_MODEL]
         vae_options = vaes or [NO_VAE]
+        # Show every file like the native Load Diffusion Model / Load VAE nodes, but
+        # preselect the first GroovaMusic-compatible entry when one is available.
+        default_model = next((m for m in model_options if is_groova_model_option(m)), model_options[0])
+        default_vae = next((v for v in vae_options if is_groova_vae_option(v)), vae_options[0])
         return io.Schema(
             node_id="GroovaMusicLoader",
             display_name="GroovaMusic Model Loader",
@@ -64,20 +70,22 @@ class GroovaMusicLoader(io.ComfyNode):
                 io.Combo.Input(
                     "model_name",
                     options=model_options,
-                    default=model_options[0],
+                    default=default_model,
                     tooltip=(
-                        "GroovaMusic Producer checkpoint (model.safetensors with config.json, tokenizer.json and "
-                        "tokenizer_config.json next to it). Scans both models/checkpoints and "
-                        "models/diffusion_models (including models/unet and extra model paths)."
+                        "GroovaMusic Producer checkpoint. Lists every file from models/checkpoints and "
+                        "models/diffusion_models (including models/unet and extra model paths) like the native "
+                        "loaders; an error is raised when run if the selection is not a GroovaMusic checkpoint "
+                        "(model.safetensors with config.json, tokenizer.json and tokenizer_config.json next to it)."
                     ),
                 ),
                 io.Combo.Input(
                     "vae_name",
                     options=vae_options,
-                    default=vae_options[0],
+                    default=default_vae,
                     tooltip=(
-                        "GroovaMusic MSVAE decoder from models/vae (model.safetensors with "
-                        "bigvgan_v2_48khz_25hz_base_vae64.json next to it)."
+                        "GroovaMusic MSVAE decoder. Lists every file from models/vae like the native VAE loader; "
+                        "an error is raised when run if the selection is not the GroovaMusic MSVAE decoder "
+                        "(model.safetensors with bigvgan_v2_48khz_25hz_base_vae64.json next to it)."
                     ),
                 ),
                 io.Boolean.Input(

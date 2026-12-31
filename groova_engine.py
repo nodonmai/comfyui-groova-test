@@ -44,9 +44,8 @@ class _CompiledModule(torch.nn.Module):
         self.compiled = None
         self._compile_failed = False
         try:
-            import torch._dynamo
-            torch._dynamo.config.suppress_errors = True
-            torch._dynamo.config.cache_size_limit = max(getattr(torch._dynamo.config, "cache_size_limit", 8), 32)
+            # Do not mutate global torch._dynamo settings here: other ComfyUI models
+            # are compiled in the same process and must keep their default config.
             kwargs = {"mode": mode or _COMPILE_MODE}
             if dynamic:
                 kwargs["dynamic"] = True
@@ -161,36 +160,39 @@ def _matches_msvae(path: str) -> bool:
 MODEL_FOLDERS = ("checkpoints", "diffusion_models")
 
 
-def _list_groova_models_in_folder(folder: str) -> list[tuple[str, str]]:
+def _list_all_in_folder(folder: str) -> list[str]:
     fp = _folder_paths()
     if fp is None:
         return []
     try:
-        names = list(fp.get_filename_list(folder))
+        return list(fp.get_filename_list(folder))
     except Exception:
         return []
-    found = []
-    for name in names:
-        try:
-            full = fp.get_full_path(folder, name)
-        except Exception:
-            full = None
-        if full and os.path.isfile(full) and _matches_groova_model(full):
-            found.append((name, full))
-    return found
 
 
 def list_groova_models(folders: tuple[str, ...] = MODEL_FOLDERS) -> list[str]:
-    """Return GroovaMusic checkpoints found in ComfyUI's checkpoints and diffusion_models folders."""
+    """List every file in ComfyUI's checkpoints and diffusion_models folders (like the native loaders).
+
+    The files are not pre-filtered to GroovaMusic-compatible checkpoints; selection is
+    validated when the loader node runs, so users can pick any file and get a clear
+    error if it is the wrong kind of model.
+    """
+    fp = _folder_paths()
     result = []
     seen_paths = set()
     used_names = set()
     for folder in folders:
-        for name, full in _list_groova_models_in_folder(folder):
-            real = os.path.normcase(os.path.realpath(full))
-            if real in seen_paths:
-                continue
-            seen_paths.add(real)
+        for name in _list_all_in_folder(folder):
+            if fp is not None:
+                try:
+                    full = fp.get_full_path(folder, name)
+                except Exception:
+                    full = None
+                if full:
+                    real = os.path.normcase(os.path.realpath(full))
+                    if real in seen_paths:
+                        continue
+                    seen_paths.add(real)
             option = name
             if option in used_names:
                 # Same relative name exists in more than one model folder; keep both selectable.
@@ -201,23 +203,24 @@ def list_groova_models(folders: tuple[str, ...] = MODEL_FOLDERS) -> list[str]:
 
 
 def list_groova_vaes(folder: str = "vae") -> list[str]:
-    """Return VAE file names that look like the GroovaMusic MSVAE decoder."""
-    fp = _folder_paths()
-    if fp is None:
-        return []
+    """List every file in ComfyUI's vae folder; validity is checked when the loader runs."""
+    return sorted(_list_all_in_folder(folder), key=str.lower)
+
+
+def is_groova_model_option(name: str) -> bool:
     try:
-        names = list(fp.get_filename_list(folder))
+        resolve_model_path(name)
+        return True
     except Exception:
-        return []
-    result = []
-    for name in names:
-        try:
-            full = fp.get_full_path(folder, name)
-        except Exception:
-            full = None
-        if full and _matches_msvae(full):
-            result.append(name)
-    return sorted(result)
+        return False
+
+
+def is_groova_vae_option(name: str) -> bool:
+    try:
+        resolve_vae_path(name)
+        return True
+    except Exception:
+        return False
 
 
 def resolve_model_path(model_name: str) -> str:
@@ -456,6 +459,71 @@ class _GenerationProgress:
 
 
 # ---------------------------------------------------------------------------
+# ComfyUI memory-manager adapter
+# ---------------------------------------------------------------------------
+class _GroovaPatcherShim:
+    """Minimal ModelPatcher-like facade so ComfyUI's free_memory can evict our model."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.model = engine.model
+        self.clone_base_uuid = f"groova-music-{id(engine)}"
+
+    def is_dynamic(self):
+        return False
+
+    def is_clone(self, other):
+        return other is self
+
+
+class _GroovaLoadedModel:
+    """Entry placed in comfy.model_management.current_loaded_models.
+
+    ComfyUI calls model_unload() on it when another model needs VRAM, which moves
+    the GroovaMusic weights to CPU; our next generation moves them back to GPU.
+    """
+
+    def __init__(self, engine):
+        self.engine = engine
+        self.model = _GroovaPatcherShim(engine)
+        self.device = engine.device
+        self.currently_used = True
+
+    def is_dead(self):
+        return False
+
+    def real_model(self):
+        return self.engine.model
+
+    def model_memory(self):
+        return int(getattr(self.engine, "footprint_bytes", 0))
+
+    def model_loaded_memory(self):
+        return self.model_memory() if self.engine.on_device else 0
+
+    def model_offloaded_memory(self):
+        return self.model_memory() if self.engine.on_device else 0
+
+    def model_loaded_ram_size(self):
+        return 0 if self.engine.on_device else self.model_memory()
+
+    def model_memory_required(self, device):
+        return 0 if self.engine.on_device else self.model_memory()
+
+    def model_use_more_vram(self, extra_memory, force_patch_weights=False):
+        return 0
+
+    def model_unload(self, memory_to_free=None, unpatch_weights=True):
+        return self.engine.offload_from_memory_manager()
+
+    def __eq__(self, other):
+        return self is other
+
+    def __hash__(self):
+        return id(self)
+
+
+# ---------------------------------------------------------------------------
 # Engine
 # ---------------------------------------------------------------------------
 class GroovaEngine:
@@ -473,6 +541,9 @@ class GroovaEngine:
         self.model_name: str | None = None
         self.vae_name: str | None = None
         self.run_lock = threading.RLock()
+        self.on_device = True
+        self._mm_entry = None
+        self.footprint_bytes = 0
 
     # -- loading ---------------------------------------------------------
     @classmethod
@@ -577,16 +648,21 @@ class GroovaEngine:
         model.last_abc_tokens = []
         model.last_abc_truncated = False
         engine = cls(model, tokenizer, config, special_token_ids, str(model_file), str(vae_path), device, compile_flow=compile_flow)
+        try:
+            param_buffers = sum(p.numel() * p.element_size() for p in model.parameters())
+            param_buffers += sum(b.numel() * b.element_size() for b in model.buffers())
+            engine.footprint_bytes = int(param_buffers + kv_bytes)
+        except Exception:
+            engine.footprint_bytes = int(weights_bytes + vae_bytes + kv_bytes)
         if compile_flow:
             engine._enable_compile()
         torch.cuda.empty_cache()
+        engine._register_with_memory_manager()
         _log_vram(f"GroovaMusic: loaded in {time.perf_counter() - started:.1f}s")
         return engine
 
     def _enable_compile(self):
         try:
-            import torch._dynamo
-            torch._dynamo.config.suppress_errors = True
             # FlowHead benefits most from max-autotune; the encoder and the dynamic
             # KV-cache decode steps use the cheaper default mode so the one-time
             # compilation stays short (all results are cached on disk by inductor).
@@ -610,17 +686,97 @@ class GroovaEngine:
         except Exception as exc:
             logger.warning("GroovaMusic: torch.compile unavailable (%s); continuing eagerly", exc)
 
-    # -- cache support ---------------------------------------------------
-    def offload_to_cpu(self):
-        """Move model weights to CPU and release CUDA cache (used when replacing an engine)."""
+    # -- cache / ComfyUI memory-manager support ---------------------------
+    def _clear_flow_graphs(self):
+        try:
+            cache = getattr(self.model.feat_decoder, "_graph_cache", None)
+            if isinstance(cache, dict):
+                cache.clear()
+        except Exception:
+            pass
+
+    def _register_with_memory_manager(self):
+        mm = _comfy_model_management()
+        if mm is None:
+            return
+        try:
+            loaded = getattr(mm, "current_loaded_models", None)
+            if loaded is None:
+                return
+            entry = self._mm_entry
+            if entry is not None and any(x is entry for x in loaded):
+                entry.currently_used = True
+                return
+            entry = _GroovaLoadedModel(self)
+            loaded.insert(0, entry)
+            self._mm_entry = entry
+        except Exception as exc:
+            logger.debug("GroovaMusic: could not register with ComfyUI memory manager: %s", exc)
+
+    def _unregister_from_memory_manager(self):
+        entry = self._mm_entry
+        self._mm_entry = None
+        if entry is None:
+            return
+        mm = _comfy_model_management()
+        if mm is None:
+            return
+        try:
+            loaded = getattr(mm, "current_loaded_models", None)
+            if loaded is not None:
+                for index, item in enumerate(loaded):
+                    if item is entry:
+                        del loaded[index]
+                        break
+        except Exception:
+            pass
+
+    def offload_from_memory_manager(self):
+        """Called by comfy.model_management.free_memory when other models need VRAM."""
+        self._mm_entry = None
+        if not self.on_device:
+            return True
+        logger.info("GroovaMusic: offloading model to CPU to free VRAM for other models")
+        self._clear_flow_graphs()
+        self.on_device = False
         try:
             self.model.to("cpu")
-            try:
-                self.model.msvae.to("cpu")
-            except Exception:
-                pass
         except Exception as exc:
-            logger.warning("GroovaMusic: offload failed: %s", exc)
+            logger.warning("GroovaMusic: memory-manager offload failed: %s", exc)
+            self.on_device = True
+            return False
+        return True
+
+    def ensure_ready(self):
+        """Make sure the model is on its CUDA device and tracked by ComfyUI's memory manager."""
+        mm = _comfy_model_management()
+        if not self.on_device:
+            required = int(getattr(self, "footprint_bytes", 0) + 1024 ** 3)
+            if mm is not None:
+                try:
+                    mm.free_memory(required, self.device)
+                    mm.soft_empty_cache()
+                except Exception as exc:
+                    logger.warning("GroovaMusic: could not free VRAM before reloading: %s", exc)
+            self.model.to(self.device)
+            self.on_device = True
+            self._register_with_memory_manager()
+            _log_vram("GroovaMusic: reloaded model onto GPU")
+        else:
+            self._register_with_memory_manager()
+
+    def offload_to_cpu(self):
+        """Move model weights to CPU and release CUDA cache (used when replacing an engine)."""
+        self._unregister_from_memory_manager()
+        if self.model is None:
+            return
+        if self.on_device:
+            self._clear_flow_graphs()
+            try:
+                self.model.to("cpu")
+                self.on_device = False
+            except Exception as exc:
+                logger.warning("GroovaMusic: offload failed: %s", exc)
         try:
             torch.cuda.empty_cache()
         except Exception:
@@ -657,17 +813,26 @@ class GroovaEngine:
                 logger.info("GroovaMusic: ABC plan covers %.2f s (requested %.2f s)", current, target_seconds)
                 return abc_text
             bucket = abc_plan.build_song_bucket([score])
-            sections = abc_plan.extend_sections_to_duration(
-                score.sections,
-                float(target_seconds),
-                score.bpm,
-                bucket,
-                "off",
-                0,
-                int(seed) & 0x7FFFFFFF,
-                allow_trim=True,
-            )
-            extended_seconds = float(abc_plan.compute_sections_duration(sections, score.bpm))
+            sections = None
+            extended_seconds = 0.0
+            extension_target = float(target_seconds)
+            # Aim for a plan that covers the full target (a plan ending early lets the
+            # model's stop predictor fire before the target and the forced tail drifts).
+            for _attempt in range(4):
+                sections = abc_plan.extend_sections_to_duration(
+                    score.sections,
+                    extension_target,
+                    score.bpm,
+                    bucket,
+                    "off",
+                    0,
+                    int(seed) & 0x7FFFFFFF,
+                    allow_trim=True,
+                )
+                extended_seconds = float(abc_plan.compute_sections_duration(sections, score.bpm))
+                if extended_seconds >= target_seconds - 0.05:
+                    break
+                extension_target += 1.5
             extended_abc = abc_plan.serialize_score(
                 sections,
                 tune_index=score.tune_index,
@@ -715,6 +880,7 @@ class GroovaEngine:
         progress_callback=None,
     ) -> str:
         with self.run_lock, torch.inference_mode():
+            self.ensure_ready()
             cfg = self.config
             if not cfg.abc_enabled:
                 raise ValueError("This GroovaMusic checkpoint was not trained with ABC support")
@@ -780,6 +946,7 @@ class GroovaEngine:
         progress_callback=None,
     ):
         with self.run_lock, torch.inference_mode():
+            self.ensure_ready()
             started = time.perf_counter()
             abc_text = (abc or "").strip()
 
@@ -794,9 +961,13 @@ class GroovaEngine:
                     raise ValueError("duration must be a finite number of seconds (or 0 for automatic)")
                 target_patches = max(1, int(round(requested_duration / 0.16)))
                 effective_max_len = target_patches
-                effective_min_len = max(0, target_patches - 1)
+                # Let the stop predictor end the song naturally if it fires within the
+                # last ~1 s, instead of forcing ~6 extra patches that can sound like
+                # random notes/crackle. Mentioned in the log; actual length is returned.
+                grace_patches = max(1, int(round(1.0 / 0.16)))
+                effective_min_len = max(0, target_patches - grace_patches - 1)
                 logger.info(
-                    "GroovaMusic: requested duration %.2f s -> forcing %d patches (%.2f s); stop predictor cannot end early",
+                    "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); stop predictor may end up to ~1 s early for a clean ending",
                     requested_duration, target_patches, target_patches * 0.16,
                 )
                 if effective_min_len >= effective_max_len:
@@ -899,17 +1070,27 @@ class GroovaEngine:
                     # Same peak normalisation as Msvae.encode(normalize=True) * 32767 / 32768
                     waveform = waveform / peak * (32767.0 / 32768.0)
             waveform = waveform.clamp(-1.0, 1.0).contiguous()
+            stopped_naturally = bool(getattr(self.model, "last_stopped_naturally", False))
+            # Smooth the very end: a tiny de-click fade on natural endings, and a short
+            # ~0.35 s fade when the render is cut at the requested target length.
+            fade_seconds = 0.03 if stopped_naturally else 0.35
+            fade_len = min(int(round(fade_seconds * 48000)), waveform.shape[-1] // 4)
+            if fade_len > 1:
+                ramp = torch.linspace(0.0, 1.0, fade_len, dtype=torch.float32)
+                ramp = 0.5 - 0.5 * torch.cos(ramp * math.pi)
+                waveform[..., -fade_len:] *= ramp
             elapsed = time.perf_counter() - started
             duration_seconds = waveform.shape[-1] / 48000.0
-            if requested_duration > 0.0 and abs(duration_seconds - requested_duration) > 0.17:
+            if requested_duration > 0.0 and duration_seconds < requested_duration - 1.25:
                 logger.warning(
-                    "GroovaMusic: requested %.2f s but produced %.2f s (clamped by the model's combined token budget); shorten lyrics/ABC or lower duration",
+                    "GroovaMusic: requested %.2f s but produced %.2f s (ended early by the stop predictor or clamped by the model's combined token budget); shorten lyrics/ABC or lower duration",
                     requested_duration, duration_seconds,
                 )
             logger.info(
-                "GroovaMusic: generated %.2fs of 48 kHz stereo audio in %.1fs",
+                "GroovaMusic: generated %.2fs of 48 kHz stereo audio in %.1fs (%s)",
                 duration_seconds,
                 elapsed,
+                "natural ending" if stopped_naturally else "target length",
             )
             return waveform, abc_used, duration_seconds
 

@@ -507,6 +507,7 @@ class GroovaModel(nn.Module):
         self.residual_lm._cache = residual_kv_cache_tuple
         residual_hidden = residual_enc_outputs[:, -1, :]
         stop_announced = False
+        self.last_stopped_naturally = False
 
         for i in range(max_len):
             if cancel_check is not None:
@@ -564,6 +565,7 @@ class GroovaModel(nn.Module):
                         (i + 1) * 0.16, i + 1, max_len * 0.16,
                     )
             if i > min_len and stop_flag == 1:
+                self.last_stopped_naturally = True
                 break
 
             lm_hidden = self.base_lm.generate_step(curr_embed[:, 0, :])
