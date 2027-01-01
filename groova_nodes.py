@@ -153,9 +153,10 @@ class GroovaMusicGenerateABC(io.ComfyNode):
                     step=0.1,
                     tooltip=(
                         "Target song duration in seconds. Converted to round(duration / 0.16) acoustic patches and "
-                        "used to check that prompt + ABC + audio fit the model's combined token limit. The node "
-                        "outputs the matching 'max_len' (patches) and 'duration' (seconds, rounded to a patch "
-                        "boundary) for GroovaMusic Generate."
+                        "used to check that prompt + ABC + audio fit the model's combined token limit. The generated "
+                        "ABC plan is automatically extended (repeating verse/interlude sections, keeping intro/outro) "
+                        "when shorter than this duration. The node outputs the matching 'max_len' (patches) and "
+                        "'duration' (seconds, rounded to a patch boundary) for GroovaMusic Generate."
                     ),
                 ),
                 io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
@@ -211,6 +212,8 @@ class GroovaMusicGenerateABC(io.ComfyNode):
             top_p=float(top_p),
             audio_budget=budget,
         )
+        if abc.strip():
+            abc = engine._extend_abc_to_duration(abc, float(budget) * 16.0 / 100.0, seed=int(seed))
         return io.NodeOutput(abc, budget, float(budget) * 16.0 / 100.0)
 
 
@@ -278,6 +281,20 @@ class GroovaMusicGenerate(io.ComfyNode):
                         "internally to round(duration / 0.16) patches, so max_len does not need to be raised manually. "
                         "Accepts a FLOAT connection, e.g. the 'duration' output of GroovaMusic Generate ABC, "
                         "MusicModel-ABC-REM, or a float primitive."
+                    ),
+                ),
+                io.Float.Input(
+                    "end_grace",
+                    default=1.0,
+                    min=0.0,
+                    max=10.0,
+                    step=0.05,
+                    advanced=True,
+                    tooltip=(
+                        "Used when duration > 0. Lets the model's stop predictor end the song naturally if it fires "
+                        "within this many seconds before the target (cleaner endings; actual length may be up to this "
+                        "much shorter and is reported on the duration output). 0 = strict exact length, the stop "
+                        "predictor is never allowed to end early."
                     ),
                 ),
                 io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
@@ -420,6 +437,7 @@ class GroovaMusicGenerate(io.ComfyNode):
         abc="",
         auto_abc_for_duration=True,
         duration=0.0,
+        end_grace=1.0,
         seed=42,
         steps=12,
         cfg_value=1.5,
@@ -457,6 +475,7 @@ class GroovaMusicGenerate(io.ComfyNode):
             apg_norm_threshold=float(apg_norm_threshold),
             normalize=bool(normalize),
             duration=float(duration or 0.0),
+            end_grace=float(end_grace if end_grace is not None else 1.0),
             auto_abc_for_duration=bool(auto_abc_for_duration),
         )
         audio = {"waveform": waveform, "sample_rate": 48000}

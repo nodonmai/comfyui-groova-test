@@ -1,5 +1,5 @@
 {
-  "id": "69a15a85-e453-4f31-acfd-76551ed7d507",
+  "id": "48ec956c-a135-4948-ab54-222e4fe06996",
   "revision": 0,
   "last_node_id": 3,
   "last_link_id": 2,
@@ -82,7 +82,7 @@
       ],
       "size": [
         400,
-        668
+        692
       ],
       "flags": {},
       "order": 1,
@@ -141,6 +141,15 @@
           "type": "FLOAT",
           "widget": {
             "name": "duration"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "end_grace",
+          "name": "end_grace",
+          "type": "FLOAT",
+          "widget": {
+            "name": "end_grace"
           },
           "link": null
         },
@@ -309,6 +318,7 @@
         "",
         true,
         120,
+        1,
         42,
         "randomize",
         12,
@@ -332,6 +342,7 @@
         "abc": "",
         "auto_abc_for_duration": true,
         "duration": 120,
+        "end_grace": 1,
         "seed": 42,
         "control_after_generate": "randomize",
         "steps": 12,
@@ -444,10 +455,10 @@
   "config": {},
   "extra": {
     "ds": {
-      "scale": 0.75,
+      "scale": 0.5811249978543411,
       "offset": [
-        -822.6177734375,
-        30
+        188.76962890624986,
+        262.5964750313465
       ]
     }
   },

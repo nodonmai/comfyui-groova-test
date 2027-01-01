@@ -833,6 +833,46 @@ class GroovaEngine:
                 if extended_seconds >= target_seconds - 0.05:
                     break
                 extension_target += 1.5
+
+            # Outro alignment: keep the original intro/sections and the complete outro,
+            # but trim measures from the sections added by the extension so the plan
+            # lands as close as possible at (or just above) the target duration.
+            try:
+                original_has_outro = bool(len(score.sections) >= 2 and "outro" in score.sections[-1].label.lower())
+                original_non_outro = len(score.sections) - (1 if original_has_outro else 0)
+                held_outro = bool(len(sections) >= 2 and "outro" in sections[-1].label.lower())
+                added_end = len(sections) - (1 if held_outro else 0)
+                trimmed = False
+                while True:
+                    total_now = float(abc_plan.compute_sections_duration(sections, score.bpm))
+                    if total_now <= target_seconds + 0.05:
+                        break
+                    removed_any = False
+                    for idx in range(added_end - 1, original_non_outro - 1, -1):
+                        sec = sections[idx]
+                        if not sec.measures:
+                            continue
+                        last_measure = sec.measures.pop()
+                        new_total = float(abc_plan.compute_sections_duration(sections, score.bpm))
+                        if new_total >= target_seconds - 0.05 and abs(new_total - target_seconds) < abs(total_now - target_seconds):
+                            trimmed = True
+                            removed_any = True
+                            if not sec.measures:
+                                sections.pop(idx)
+                                added_end -= 1
+                            break
+                        sec.measures.append(last_measure)
+                    if not removed_any:
+                        break
+                if trimmed:
+                    try:
+                        abc_plan._clear_boundary_ties(sections)
+                    except Exception:
+                        pass
+                    extended_seconds = float(abc_plan.compute_sections_duration(sections, score.bpm))
+            except Exception as exc:
+                logger.debug("GroovaMusic: ABC outro alignment skipped: %s", exc)
+
             extended_abc = abc_plan.serialize_score(
                 sections,
                 tune_index=score.tune_index,
@@ -942,6 +982,7 @@ class GroovaEngine:
         apg_norm_threshold: float = 0.0,
         normalize: bool = True,
         duration: float = 0.0,
+        end_grace: float = 1.0,
         auto_abc_for_duration: bool = True,
         progress_callback=None,
     ):
@@ -961,17 +1002,27 @@ class GroovaEngine:
                     raise ValueError("duration must be a finite number of seconds (or 0 for automatic)")
                 target_patches = max(1, int(round(requested_duration / 0.16)))
                 effective_max_len = target_patches
-                # Let the stop predictor end the song naturally if it fires within the
-                # last ~1 s, instead of forcing ~6 extra patches that can sound like
-                # random notes/crackle. Mentioned in the log; actual length is returned.
-                grace_patches = max(1, int(round(1.0 / 0.16)))
-                effective_min_len = max(0, target_patches - grace_patches - 1)
-                logger.info(
-                    "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); stop predictor may end up to ~1 s early for a clean ending",
-                    requested_duration, target_patches, target_patches * 0.16,
-                )
+                # Allow the stop predictor to end naturally inside the final grace
+                # window instead of forcing extra patches that can sound like random
+                # notes/crackle. end_grace = 0 gives strict exact length.
+                grace_seconds = max(0.0, min(float(end_grace or 0.0), 10.0))
+                grace_patches = int(round(grace_seconds / 0.16)) if grace_seconds > 0.0 else 0
+                if grace_patches > 0:
+                    effective_min_len = max(0, target_patches - grace_patches - 1)
+                else:
+                    effective_min_len = max(0, target_patches - 1)
                 if effective_min_len >= effective_max_len:
                     effective_min_len = max(0, effective_max_len - 1)
+                if grace_patches > 0:
+                    logger.info(
+                        "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); stop predictor may end up to ~%.2f s early for a clean ending",
+                        requested_duration, target_patches, target_patches * 0.16, grace_seconds,
+                    )
+                else:
+                    logger.info(
+                        "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); strict length, stop predictor cannot end early",
+                        requested_duration, target_patches, target_patches * 0.16,
+                    )
 
             # Forcing a song past the model's natural stop predictor produces degraded
             # audio. In duration mode, make sure an ABC musical plan covers the whole
@@ -1015,6 +1066,25 @@ class GroovaEngine:
             cot_enabled = bool(cot) and not abc_text
             if cot_enabled and not self.config.abc_enabled:
                 raise ValueError("This GroovaMusic checkpoint was not trained with ABC support")
+
+            try:
+                style_tokens = len(self.model._tokenize_style_prompt(style_prompt or ""))
+                lyrics_tokens = len(self._lyrics_ids(lyrics or ""))
+                abc_tokens = len(self.model.text_tokenizer.encode(abc_text).ids) if abc_text else 0
+                prefix_tokens = style_tokens + lyrics_tokens + (abc_tokens + 2 if abc_text else 0) + 1
+                max_patches = max(0, int(self.config.max_length) - prefix_tokens)
+                max_seconds = max_patches * 0.16
+                logger.info(
+                    "GroovaMusic: context budget with current inputs: up to %d patches = %.1f s (max_length=%d, prompt+lyrics%s=%d tokens)",
+                    max_patches, max_seconds, int(self.config.max_length), "+ABC" if abc_text else "", prefix_tokens,
+                )
+                if requested_duration > 0.0 and requested_duration > max_seconds + 0.1:
+                    logger.warning(
+                        "GroovaMusic: requested duration %.2f s exceeds the %.2f s context capacity for these inputs; output will be clamped",
+                        requested_duration, max_seconds,
+                    )
+            except Exception:
+                pass
 
             if abc_text:
                 logger.info("GroovaMusic: generating song with ABC plan (max %d patches = %.1f s)...", effective_max_len, effective_max_len * 0.16)

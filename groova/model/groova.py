@@ -546,26 +546,26 @@ class GroovaModel(nn.Module):
 
             else:
                 pred_feat_seq.append(pred_feat.unsqueeze(1))
-            stop_flag = (
-                self.stop_head(self.stop_actn(self.stop_proj(lm_hidden)))
-                .argmax(dim=-1)[0]
-                .cpu()
-                .item()
-            )
-            if stop_flag == 1 and not stop_announced:
-                stop_announced = True
-                if i > min_len:
-                    logger.info(
-                        "GroovaMusic: stop predictor ended the song at %.2f s (patch %d)",
-                        (i + 1) * 0.16, i + 1,
-                    )
-                else:
-                    logger.info(
-                        "GroovaMusic: stop predictor fired at %.2f s (patch %d); target is %.2f s, continuing",
-                        (i + 1) * 0.16, i + 1, max_len * 0.16,
-                    )
-            if i > min_len and stop_flag == 1:
-                self.last_stopped_naturally = True
+            # The stop predictor is ignored until i > min_len, so skip its GPU sync
+            # entirely before then. This does not change the sample in any way.
+            if i > min_len:
+                stop_flag = (
+                    self.stop_head(self.stop_actn(self.stop_proj(lm_hidden)))
+                    .argmax(dim=-1)[0]
+                    .cpu()
+                    .item()
+                )
+                if stop_flag == 1:
+                    self.last_stopped_naturally = True
+                    if not stop_announced:
+                        stop_announced = True
+                        logger.info(
+                            "GroovaMusic: stop predictor ended the song at %.2f s (patch %d)",
+                            (i + 1) * 0.16, i + 1,
+                        )
+                    break
+            if i >= max_len - 1:
+                # No need to advance the LM / residual LM after the final patch.
                 break
 
             lm_hidden = self.base_lm.generate_step(curr_embed[:, 0, :])
