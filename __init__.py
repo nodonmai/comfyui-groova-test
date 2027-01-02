@@ -1,3 +1,7 @@
+# Original portions: MIT (see LICENSE-MIT).
+# Unified/INT8 integration additions: GPL-3.0-only as part of the combined pack
+# (see LICENSE and NOTICE).
+
 """GroovaMusic Producer custom node for ComfyUI.
 
 The vendored ``groova`` package is the inference code from

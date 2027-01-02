@@ -6,7 +6,7 @@
   "nodes": [
     {
       "id": 1,
-      "type": "GroovaMusicLoader",
+      "type": "GroovaMusicTestLoader",
       "pos": [
         100,
         130
@@ -21,7 +21,7 @@
       "properties": {
         "aux_id": null,
         "ver": "unknown",
-        "Node name for S&R": "GroovaMusicLoader"
+        "Node name for S&R": "GroovaMusicTestLoader"
       },
       "inputs": [
         {
@@ -56,7 +56,7 @@
         {
           "localized_name": "groova_model",
           "name": "groova_model",
-          "type": "GROOVA_MODEL",
+          "type": "GROOVA_TEST_MODEL",
           "links": [
             1,
             2
@@ -76,7 +76,7 @@
     },
     {
       "id": 2,
-      "type": "GroovaMusicGenerateABC",
+      "type": "GroovaMusicTestGenerateABC",
       "pos": [
         482.6177734375,
         130
@@ -91,13 +91,13 @@
       "properties": {
         "aux_id": null,
         "ver": "unknown",
-        "Node name for S&R": "GroovaMusicGenerateABC"
+        "Node name for S&R": "GroovaMusicTestGenerateABC"
       },
       "inputs": [
         {
           "localized_name": "groova_model",
           "name": "groova_model",
-          "type": "GROOVA_MODEL",
+          "type": "GROOVA_TEST_MODEL",
           "link": 1
         },
         {
@@ -214,7 +214,7 @@
     },
     {
       "id": 3,
-      "type": "GroovaMusicGenerate",
+      "type": "GroovaMusicTestGenerate",
       "pos": [
         982.6177734375,
         130
@@ -229,13 +229,13 @@
       "properties": {
         "aux_id": null,
         "ver": "unknown",
-        "Node name for S&R": "GroovaMusicGenerate"
+        "Node name for S&R": "GroovaMusicTestGenerate"
       },
       "inputs": [
         {
           "localized_name": "groova_model",
           "name": "groova_model",
-          "type": "GROOVA_MODEL",
+          "type": "GROOVA_TEST_MODEL",
           "link": 2
         },
         {
@@ -298,6 +298,15 @@
           "type": "INT",
           "widget": {
             "name": "seed"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "sampler",
+          "name": "sampler",
+          "type": "COMBO",
+          "widget": {
+            "name": "sampler"
           },
           "link": null
         },
@@ -462,6 +471,7 @@
         1,
         42,
         "randomize",
+        "euler",
         12,
         1.5,
         2500,
@@ -486,6 +496,7 @@
         "end_grace": 1,
         "seed": 42,
         "control_after_generate": "randomize",
+        "sampler": "euler",
         "steps": 12,
         "cfg_value": 1.5,
         "max_len": 2500,
@@ -620,7 +631,7 @@
       0,
       2,
       0,
-      "GROOVA_MODEL"
+      "GROOVA_TEST_MODEL"
     ],
     [
       2,
@@ -628,7 +639,7 @@
       0,
       3,
       0,
-      "GROOVA_MODEL"
+      "GROOVA_TEST_MODEL"
     ],
     [
       3,

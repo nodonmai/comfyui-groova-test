@@ -1,3 +1,7 @@
+# Original portions: MIT (see LICENSE-MIT).
+# Unified/INT8 integration additions: GPL-3.0-only as part of the combined pack
+# (see LICENSE and NOTICE).
+
 """GroovaMusic engine: model discovery, loading, caching and generation helpers.
 
 This module is deliberately self-contained inside the custom node folder. It only
@@ -960,209 +964,288 @@ class GroovaEngine:
             )
             return text
 
-    def generate_audio(
+    def decode_abc_tokens(self, tokens) -> str:
+        return self._decode_abc(tokens)
+
+    def _generate_waveform(
         self,
         *,
-        style_prompt: str,
-        lyrics: str,
-        abc: str = "",
-        cot: bool = False,
-        seed: int = 42,
-        max_len: int = 2500,
-        min_len: int = 10,
-        steps: int = 12,
-        cfg_value: float = 1.5,
-        abc_max_tokens: int = 3000,
-        abc_temperature: float = 0.8,
-        abc_top_p: float = 0.95,
-        use_cfg_zero_star: bool = True,
-        apg_switch_ratio: float = 0.5,
-        apg_eta: float = 0.0,
-        apg_momentum: float = -0.5,
-        apg_norm_threshold: float = 0.0,
-        normalize: bool = True,
-        duration: float = 0.0,
-        end_grace: float = 1.0,
-        auto_abc_for_duration: bool = True,
-        progress_callback=None,
+        style_prompt,
+        lyrics,
+        abc_text,
+        cot,
+        seed,
+        min_len,
+        max_len,
+        steps,
+        cfg_value,
+        sampler,
+        abc_max_tokens,
+        abc_temperature,
+        abc_top_p,
+        use_cfg_zero_star,
+        apg_switch_ratio,
+        apg_eta,
+        apg_momentum,
+        apg_norm_threshold,
+        progress,
+        on_stage,
+        cancel_check,
     ):
-        with self.run_lock, torch.inference_mode():
-            self.ensure_ready()
-            started = time.perf_counter()
-            abc_text = (abc or "").strip()
+        waveform = self.model.generate(
+            target_lyrics=lyrics or "",
+            natural_prompt=style_prompt or "",
+            cot=bool(cot),
+            abc_text=abc_text or None,
+            seed=int(seed),
+            min_len=int(min_len),
+            max_len=int(max_len),
+            inference_timesteps=int(steps),
+            cfg_value=float(cfg_value),
+            sampler=sampler,
+            abc_max_tokens=int(abc_max_tokens),
+            abc_temperature=float(abc_temperature),
+            abc_top_p=float(abc_top_p),
+            use_cfg_zero_star=bool(use_cfg_zero_star),
+            apg_switch_ratio=float(apg_switch_ratio),
+            apg_eta=float(apg_eta),
+            apg_momentum=float(apg_momentum),
+            apg_norm_threshold=float(apg_norm_threshold),
+            progress_callback=progress.callback("audio"),
+            abc_progress_callback=progress.callback("abc"),
+            stage_callback=on_stage,
+            cancel_check=cancel_check,
+        )
+        abc_tokens = list(getattr(self.model, "last_abc_tokens", []))
+        stopped = bool(getattr(self.model, "last_stopped_naturally", False))
+        return waveform, abc_tokens, stopped
 
-            # A positive duration (seconds) forces exactly that many 0.16 s patches by
-            # holding the stop predictor until the target is reached. duration == 0 keeps
-            # the original behaviour (max_len as an upper bound, natural early stop).
-            effective_max_len = int(max_len)
-            effective_min_len = int(min_len)
-            requested_duration = float(duration or 0.0)
-            if requested_duration > 0.0:
-                if not math.isfinite(requested_duration):
-                    raise ValueError("duration must be a finite number of seconds (or 0 for automatic)")
-                target_patches = max(1, int(round(requested_duration / 0.16)))
-                effective_max_len = target_patches
-                # Allow the stop predictor to end naturally inside the final grace
-                # window instead of forcing extra patches that can sound like random
-                # notes/crackle. end_grace = 0 gives strict exact length.
-                grace_seconds = max(0.0, min(float(end_grace or 0.0), 10.0))
-                grace_patches = int(round(grace_seconds / 0.16)) if grace_seconds > 0.0 else 0
-                if grace_patches > 0:
-                    effective_min_len = max(0, target_patches - grace_patches - 1)
-                else:
-                    effective_min_len = max(0, target_patches - 1)
-                if effective_min_len >= effective_max_len:
-                    effective_min_len = max(0, effective_max_len - 1)
-                if grace_patches > 0:
-                    logger.info(
-                        "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); stop predictor may end up to ~%.2f s early for a clean ending",
-                        requested_duration, target_patches, target_patches * 0.16, grace_seconds,
-                    )
-                else:
-                    logger.info(
-                        "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); strict length, stop predictor cannot end early",
-                        requested_duration, target_patches, target_patches * 0.16,
-                    )
+    def generate_audio(self, **kwargs):
+        return execute_generate_audio(self, **kwargs)
 
-            # Forcing a song past the model's natural stop predictor produces degraded
-            # audio. In duration mode, make sure an ABC musical plan covers the whole
-            # requested length: generate one if none was provided, and extend a short
-            # plan by repeating its verse/interlude sections.
-            if requested_duration > 0.0 and auto_abc_for_duration and self.config.abc_enabled:
-                if not abc_text:
-                    prefix_len = len(self.model._tokenize_style_prompt(style_prompt or ""))
-                    lyrics_len = len(self._lyrics_ids(lyrics or ""))
-                    available_abc_tokens = int(self.config.max_length) - prefix_len - lyrics_len - 1 - 2 - effective_max_len
-                    if available_abc_tokens < 1:
-                        raise ValueError(
-                            f"Requested duration ({requested_duration:.2f} s = {effective_max_len} patches) leaves no room "
-                            f"for an ABC plan inside the model's max_length={self.config.max_length} token budget. "
-                            "Shorten the duration, style prompt or lyrics, or raise max_length and abc_max_tokens."
-                        )
-                    plan_max_tokens = min(int(abc_max_tokens), available_abc_tokens)
-                    if plan_max_tokens < int(abc_max_tokens):
-                        logger.info(
-                            "GroovaMusic: reducing ABC plan budget from %d to %d tokens to fit the %.2f s duration",
-                            int(abc_max_tokens), plan_max_tokens, requested_duration,
-                        )
-                    logger.info("GroovaMusic: duration mode: generating an ABC plan for %.2f s...", requested_duration)
-                    abc_text = (
-                        self.generate_abc(
-                            style_prompt=style_prompt or "",
-                            lyrics=lyrics or "",
-                            seed=int(seed),
-                            max_tokens=max(1, plan_max_tokens),
-                            temperature=float(abc_temperature),
-                            top_p=float(abc_top_p),
-                            audio_budget=effective_max_len,
-                        )
-                        or ""
-                    ).strip()
-                    if not abc_text:
-                        logger.warning("GroovaMusic: ABC generation returned an empty score; continuing without ABC")
-                if abc_text:
-                    abc_text = self._extend_abc_to_duration(abc_text, requested_duration, seed=int(seed))
 
-            cot_enabled = bool(cot) and not abc_text
-            if cot_enabled and not self.config.abc_enabled:
-                raise ValueError("This GroovaMusic checkpoint was not trained with ABC support")
+def extend_abc_to_duration(abc_text: str, target_seconds: float, seed: int = 0) -> str:
+    """Module-level wrapper around the ABC duration extension implementation."""
+    return GroovaEngine._extend_abc_to_duration(None, abc_text, target_seconds, seed)
 
-            try:
-                style_tokens = len(self.model._tokenize_style_prompt(style_prompt or ""))
-                lyrics_tokens = len(self._lyrics_ids(lyrics or ""))
-                abc_tokens = len(self.model.text_tokenizer.encode(abc_text).ids) if abc_text else 0
-                prefix_tokens = style_tokens + lyrics_tokens + (abc_tokens + 2 if abc_text else 0) + 1
-                max_patches = max(0, int(self.config.max_length) - prefix_tokens)
-                max_seconds = max_patches * 0.16
-                logger.info(
-                    "GroovaMusic: context budget with current inputs: up to %d patches = %.1f s (max_length=%d, prompt+lyrics%s=%d tokens)",
-                    max_patches, max_seconds, int(self.config.max_length), "+ABC" if abc_text else "", prefix_tokens,
-                )
-                if requested_duration > 0.0 and requested_duration > max_seconds + 0.1:
-                    logger.warning(
-                        "GroovaMusic: requested duration %.2f s exceeds the %.2f s context capacity for these inputs; output will be clamped",
-                        requested_duration, max_seconds,
-                    )
-            except Exception:
-                pass
 
-            if abc_text:
-                logger.info("GroovaMusic: generating song with ABC plan (max %d patches = %.1f s)...", effective_max_len, effective_max_len * 0.16)
-            elif cot_enabled:
-                logger.info("GroovaMusic: writing ABC score (max %d tokens), then generating song (max %d patches = %.1f s)...", int(abc_max_tokens), effective_max_len, effective_max_len * 0.16)
+def execute_generate_audio(
+    engine,
+    *,
+    style_prompt,
+    lyrics,
+    abc="",
+    cot=False,
+    seed=42,
+    steps=12,
+    cfg_value=1.5,
+    max_len=2500,
+    min_len=10,
+    abc_max_tokens=3000,
+    abc_temperature=0.8,
+    abc_top_p=0.95,
+    use_cfg_zero_star=True,
+    apg_switch_ratio=0.5,
+    apg_eta=0.0,
+    apg_momentum=-0.5,
+    apg_norm_threshold=0.0,
+    normalize=True,
+    duration=0.0,
+    end_grace=1.0,
+    auto_abc_for_duration=True,
+    sampler="euler",
+    progress_callback=None,
+):
+    """Shared song-generation pipeline for both the upstream and unified engines."""
+    if sampler not in ("euler", "multistep"):
+        raise ValueError(f"Unknown sampler {sampler!r}; expected 'euler' or 'multistep'")
+    if int(steps) < 1:
+        raise ValueError("steps must be at least 1")
+    if sampler == "euler" and int(steps) < 2:
+        raise ValueError(
+            "The euler sampler requires at least 2 steps (with 1 step the reference time grid "
+            "performs no model evaluations and would return noise). Use steps >= 2 or sampler='multistep'."
+        )
+    with engine.run_lock, torch.inference_mode():
+        ensure_ready = getattr(engine, "ensure_ready", None)
+        if ensure_ready is not None:
+            ensure_ready()
+        started = time.perf_counter()
+        abc_text = (abc or "").strip()
+
+        # A positive duration (seconds) forces exactly that many 0.16 s patches by
+        # holding the stop predictor until the target is reached. duration == 0 keeps
+        # the original behaviour (max_len as an upper bound, natural early stop).
+        effective_max_len = int(max_len)
+        effective_min_len = int(min_len)
+        requested_duration = float(duration or 0.0)
+        if requested_duration > 0.0:
+            if not math.isfinite(requested_duration):
+                raise ValueError("duration must be a finite number of seconds (or 0 for automatic)")
+            target_patches = max(1, int(round(requested_duration / 0.16)))
+            effective_max_len = target_patches
+            # Allow the stop predictor to end naturally inside the final grace
+            # window instead of forcing extra patches that can sound like random
+            # notes/crackle. end_grace = 0 gives strict exact length.
+            grace_seconds = max(0.0, min(float(end_grace or 0.0), 10.0))
+            grace_patches = int(round(grace_seconds / 0.16)) if grace_seconds > 0.0 else 0
+            if grace_patches > 0:
+                effective_min_len = max(0, target_patches - grace_patches - 1)
             else:
-                logger.info("GroovaMusic: generating song without ABC (max %d patches = %.1f s)...", effective_max_len, effective_max_len * 0.16)
-
-            progress = _GenerationProgress(progress_callback)
-
-            def on_stage(stage, payload=None):
-                if stage == "decode":
-                    frames = int(payload.shape[-1]) if payload is not None and hasattr(payload, "shape") else 0
-                    duration = frames / 25.0
-                    progress.finish("audio", frames // 4, f"audio={duration:.1f}s")
-                    logger.info("GroovaMusic: decoding %.1fs of audio with MSVAE...", duration)
-
-            try:
-                waveform = self.model.generate(
-                    target_lyrics=lyrics or "",
-                    natural_prompt=style_prompt or "",
-                    cot=cot_enabled,
-                    abc_text=abc_text or None,
-                    seed=int(seed),
-                    min_len=effective_min_len,
-                    max_len=effective_max_len,
-                    inference_timesteps=int(steps),
-                    cfg_value=float(cfg_value),
-                    abc_max_tokens=int(abc_max_tokens),
-                    abc_temperature=float(abc_temperature),
-                    abc_top_p=float(abc_top_p),
-                    use_cfg_zero_star=bool(use_cfg_zero_star),
-                    apg_switch_ratio=float(apg_switch_ratio),
-                    apg_eta=float(apg_eta),
-                    apg_momentum=float(apg_momentum),
-                    apg_norm_threshold=float(apg_norm_threshold),
-                    progress_callback=progress.callback("audio"),
-                    abc_progress_callback=progress.callback("abc"),
-                    stage_callback=on_stage,
-                    cancel_check=self._cancel_check,
+                effective_min_len = max(0, target_patches - 1)
+            if effective_min_len >= effective_max_len:
+                effective_min_len = max(0, effective_max_len - 1)
+            if grace_patches > 0:
+                logger.info(
+                    "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); stop predictor may end up to ~%.2f s early for a clean ending",
+                    requested_duration, target_patches, target_patches * 0.16, grace_seconds,
                 )
-            finally:
-                progress.close()
-            abc_used = self._decode_abc(getattr(self.model, "last_abc_tokens", []))
-            waveform = waveform.detach().to(device="cpu", dtype=torch.float32)
-            if waveform.ndim == 2:
-                waveform = waveform.unsqueeze(0)
-            if waveform.ndim != 3 or waveform.shape[1] != 2:
-                raise ValueError(f"Unexpected GroovaMusic waveform shape: {tuple(waveform.shape)}")
-            if normalize:
-                peak = waveform.abs().max()
-                if torch.isfinite(peak) and float(peak) > 1e-8:
-                    # Same peak normalisation as Msvae.encode(normalize=True) * 32767 / 32768
-                    waveform = waveform / peak * (32767.0 / 32768.0)
-            waveform = waveform.clamp(-1.0, 1.0).contiguous()
-            stopped_naturally = bool(getattr(self.model, "last_stopped_naturally", False))
-            # Smooth the very end: a tiny de-click fade on natural endings, and a short
-            # ~0.35 s fade when the render is cut at the requested target length.
-            fade_seconds = 0.03 if stopped_naturally else 0.35
-            fade_len = min(int(round(fade_seconds * 48000)), waveform.shape[-1] // 4)
-            if fade_len > 1:
-                ramp = torch.linspace(0.0, 1.0, fade_len, dtype=torch.float32)
-                ramp = 0.5 - 0.5 * torch.cos(ramp * math.pi)
-                waveform[..., -fade_len:] *= ramp
-            elapsed = time.perf_counter() - started
-            duration_seconds = waveform.shape[-1] / 48000.0
-            if requested_duration > 0.0 and duration_seconds < requested_duration - 1.25:
-                logger.warning(
-                    "GroovaMusic: requested %.2f s but produced %.2f s (ended early by the stop predictor or clamped by the model's combined token budget); shorten lyrics/ABC or lower duration",
-                    requested_duration, duration_seconds,
+            else:
+                logger.info(
+                    "GroovaMusic: requested duration %.2f s -> target %d patches (%.2f s); strict length, stop predictor cannot end early",
+                    requested_duration, target_patches, target_patches * 0.16,
                 )
+
+        # Forcing a song past the model's natural stop predictor produces degraded
+        # audio. In duration mode, make sure an ABC musical plan covers the whole
+        # requested length: generate one if none was provided, and extend a short
+        # plan by repeating its verse/interlude sections.
+        if requested_duration > 0.0 and auto_abc_for_duration and engine.config.abc_enabled:
+            if not abc_text:
+                prefix_len = len(engine.style_token_ids(style_prompt or ""))
+                lyrics_len = len(engine.lyrics_token_ids(lyrics or ""))
+                available_abc_tokens = int(engine.config.max_length) - prefix_len - lyrics_len - 1 - 2 - effective_max_len
+                if available_abc_tokens < 1:
+                    raise ValueError(
+                        f"Requested duration ({requested_duration:.2f} s = {effective_max_len} patches) leaves no room "
+                        f"for an ABC plan inside the model's max_length={engine.config.max_length} token budget. "
+                        "Shorten the duration, style prompt or lyrics, or raise max_length and abc_max_tokens."
+                    )
+                plan_max_tokens = min(int(abc_max_tokens), available_abc_tokens)
+                if plan_max_tokens < int(abc_max_tokens):
+                    logger.info(
+                        "GroovaMusic: reducing ABC plan budget from %d to %d tokens to fit the %.2f s duration",
+                        int(abc_max_tokens), plan_max_tokens, requested_duration,
+                    )
+                logger.info("GroovaMusic: duration mode: generating an ABC plan for %.2f s...", requested_duration)
+                abc_text = (
+                    engine.generate_abc(
+                        style_prompt=style_prompt or "",
+                        lyrics=lyrics or "",
+                        seed=int(seed),
+                        max_tokens=max(1, plan_max_tokens),
+                        temperature=float(abc_temperature),
+                        top_p=float(abc_top_p),
+                        audio_budget=effective_max_len,
+                    )
+                    or ""
+                ).strip()
+                if not abc_text:
+                    logger.warning("GroovaMusic: ABC generation returned an empty score; continuing without ABC")
+            if abc_text:
+                abc_text = extend_abc_to_duration(abc_text, requested_duration, seed=int(seed))
+
+        cot_enabled = bool(cot) and not abc_text
+        if cot_enabled and not engine.config.abc_enabled:
+            raise ValueError("This GroovaMusic checkpoint was not trained with ABC support")
+
+        try:
+            style_tokens = len(engine.style_token_ids(style_prompt or ""))
+            lyrics_tokens = len(engine.lyrics_token_ids(lyrics or ""))
+            abc_tokens = len(engine.text_token_ids(abc_text)) if abc_text else 0
+            prefix_tokens = style_tokens + lyrics_tokens + (abc_tokens + 2 if abc_text else 0) + 1
+            max_patches = max(0, int(engine.config.max_length) - prefix_tokens)
+            max_seconds = max_patches * 0.16
             logger.info(
-                "GroovaMusic: generated %.2fs of 48 kHz stereo audio in %.1fs (%s)",
-                duration_seconds,
-                elapsed,
-                "natural ending" if stopped_naturally else "target length",
+                "GroovaMusic: context budget with current inputs: up to %d patches = %.1f s (max_length=%d, prompt+lyrics%s=%d tokens)",
+                max_patches, max_seconds, int(engine.config.max_length), "+ABC" if abc_text else "", prefix_tokens,
             )
-            return waveform, abc_used, duration_seconds
+            if requested_duration > 0.0 and requested_duration > max_seconds + 0.1:
+                logger.warning(
+                    "GroovaMusic: requested duration %.2f s exceeds the %.2f s context capacity for these inputs; output will be clamped",
+                    requested_duration, max_seconds,
+                )
+        except Exception:
+            pass
+
+        if abc_text:
+            logger.info("GroovaMusic: generating song with ABC plan (max %d patches = %.1f s)...", effective_max_len, effective_max_len * 0.16)
+        elif cot_enabled:
+            logger.info("GroovaMusic: writing ABC score (max %d tokens), then generating song (max %d patches = %.1f s)...", int(abc_max_tokens), effective_max_len, effective_max_len * 0.16)
+        else:
+            logger.info("GroovaMusic: generating song without ABC (max %d patches = %.1f s)...", effective_max_len, effective_max_len * 0.16)
+
+        progress = _GenerationProgress(progress_callback)
+
+        def on_stage(stage, payload=None):
+            if stage == "decode":
+                frames = int(payload.shape[-1]) if payload is not None and hasattr(payload, "shape") else 0
+                duration_value = frames / 25.0
+                progress.finish("audio", frames // 4, f"audio={duration_value:.1f}s")
+                logger.info("GroovaMusic: decoding %.1fs of audio with MSVAE...", duration_value)
+
+        try:
+            waveform, abc_token_ids, stopped_naturally = engine._generate_waveform(
+                style_prompt=style_prompt or "",
+                lyrics=lyrics or "",
+                abc_text=abc_text or "",
+                cot=cot_enabled,
+                seed=int(seed),
+                min_len=effective_min_len,
+                max_len=effective_max_len,
+                steps=int(steps),
+                cfg_value=float(cfg_value),
+                sampler=sampler,
+                abc_max_tokens=int(abc_max_tokens),
+                abc_temperature=float(abc_temperature),
+                abc_top_p=float(abc_top_p),
+                use_cfg_zero_star=bool(use_cfg_zero_star),
+                apg_switch_ratio=float(apg_switch_ratio),
+                apg_eta=float(apg_eta),
+                apg_momentum=float(apg_momentum),
+                apg_norm_threshold=float(apg_norm_threshold),
+                progress=progress,
+                on_stage=on_stage,
+                cancel_check=engine._cancel_check,
+            )
+        finally:
+            progress.close()
+
+        abc_used = engine.decode_abc_tokens(abc_token_ids)
+        waveform = waveform.detach().to(device="cpu", dtype=torch.float32)
+        if waveform.ndim == 2:
+            waveform = waveform.unsqueeze(0)
+        if waveform.ndim != 3 or waveform.shape[1] != 2:
+            raise ValueError(f"Unexpected GroovaMusic waveform shape: {tuple(waveform.shape)}")
+        if normalize:
+            peak = waveform.abs().max()
+            if torch.isfinite(peak) and float(peak) > 1e-8:
+                # Same peak normalisation as Msvae.encode(normalize=True) * 32767 / 32768
+                waveform = waveform / peak * (32767.0 / 32768.0)
+        waveform = waveform.clamp(-1.0, 1.0).contiguous()
+        stopped_naturally = bool(stopped_naturally)
+        # Smooth the very end: a tiny de-click fade on natural endings, and a short
+        # ~0.35 s fade when the render is cut at the requested target length.
+        fade_seconds = 0.03 if stopped_naturally else 0.35
+        fade_len = min(int(round(fade_seconds * 48000)), waveform.shape[-1] // 4)
+        if fade_len > 1:
+            ramp = torch.linspace(0.0, 1.0, fade_len, dtype=torch.float32)
+            ramp = 0.5 - 0.5 * torch.cos(ramp * math.pi)
+            waveform[..., -fade_len:] *= ramp
+        elapsed = time.perf_counter() - started
+        duration_seconds = waveform.shape[-1] / 48000.0
+        if requested_duration > 0.0 and duration_seconds < requested_duration - 1.25:
+            logger.warning(
+                "GroovaMusic: requested %.2f s but produced %.2f s (ended early by the stop predictor or clamped by the model's combined token budget); shorten lyrics/ABC or lower duration",
+                requested_duration, duration_seconds,
+            )
+        logger.info(
+            "GroovaMusic: generated %.2fs of 48 kHz stereo audio in %.1fs (%s)",
+            duration_seconds,
+            elapsed,
+            "natural ending" if stopped_naturally else "target length",
+        )
+        return waveform, abc_used, duration_seconds
 
 
 # ---------------------------------------------------------------------------
@@ -1215,7 +1298,10 @@ def resolve_engine(model) -> "GroovaEngine":
         if model.model_name is not None and model.vae_name is not None:
             engine, _ = load_engine_cached(model.model_name, model.vae_name, model.compile_flow)
             return engine
-        raise RuntimeError("GroovaMusic model handle is no longer loaded; re-run the GroovaMusic loader node")
+        raise RuntimeError("GroovaMusic model handle is no longer loaded; re-run the GroovaMusic Test loader node")
+    if getattr(model, "_is_unified_groova_engine", False):
+        from groova_quant.runtime import resolve_unified_engine
+        return resolve_unified_engine(model)
     raise TypeError(f"Expected a GroovaMusic model handle, received {type(model).__name__}")
 
 

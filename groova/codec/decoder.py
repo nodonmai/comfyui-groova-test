@@ -1,5 +1,6 @@
 """MSVAE synthesis with bounded overlap and no acoustic encoder."""
 
+import contextlib
 import json
 import math
 
@@ -28,6 +29,18 @@ def strip_ckpt_prefixes(key):
                 key = key[len(prefix) :]
                 changed = True
     return key
+
+
+@contextlib.contextmanager
+def _exact_fp32_convolutions():
+    """Disable cuDNN TF32 while synthesising audio so overlapping decode tiles
+    use the same FP32 convolution precision as a single full-song pass."""
+    previous = torch.backends.cudnn.allow_tf32
+    torch.backends.cudnn.allow_tf32 = False
+    try:
+        yield
+    finally:
+        torch.backends.cudnn.allow_tf32 = previous
 
 
 class MsvaeDecoder(nn.Module):
@@ -77,7 +90,7 @@ class MsvaeDecoder(nn.Module):
         if T <= chunk_size:
             # msvae.decode expects [B, T, D]
             z_input = latents.transpose(1, 2).to(self.device).to(self.msvae_dtype)
-            with torch.no_grad():
+            with torch.no_grad(), _exact_fp32_convolutions():
                 audio = self._synthesize(z_input)
             return audio
 
@@ -86,7 +99,8 @@ class MsvaeDecoder(nn.Module):
             raise ValueError(f"chunk_size {chunk_size} must be > 2 * overlap {overlap}")
         num_steps = math.ceil(T / stride)
 
-        return self._tiled_decode_gpu(latents, B, T, stride, overlap, num_steps)
+        with _exact_fp32_convolutions():
+            return self._tiled_decode_gpu(latents, B, T, stride, overlap, num_steps)
 
     @torch.inference_mode()
     def decode_stream(self, latent_chunks, chunk_seconds=30.0, overlap_frames=50):
@@ -106,7 +120,8 @@ class MsvaeDecoder(nn.Module):
             win_start = max(0, core_start - overlap_frames)
             win_end = min(total_frames, core_end + overlap_frames)
             window = buffer[..., win_start - buffer_start : win_end - buffer_start]
-            audio = self._synthesize(window.transpose(1, 2).to(self.device, self.msvae_dtype))
+            with _exact_fp32_convolutions():
+                audio = self._synthesize(window.transpose(1, 2).to(self.device, self.msvae_dtype))
             samples_per_frame = self.decode_chunk_size
             if audio.shape[-1] != window.shape[-1] * samples_per_frame:
                 raise ValueError("Unexpected VAE output length for streaming window")

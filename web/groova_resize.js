@@ -1,10 +1,14 @@
+// Original portions: MIT (see LICENSE-MIT).
+// Unified/INT8 integration additions: GPL-3.0-only as part of the combined pack
+// (see LICENSE and NOTICE).
+
 import { app } from "../../scripts/app.js";
 
 // Makes the multiline prompt / lyrics / ABC boxes of the GroovaMusic nodes resizable
 // by dragging their bottom-right corner, and persists each custom height in
 // node.properties.groova_text_heights so it survives workflow save/load.
 
-const NODE_TYPES = new Set(["GroovaMusicGenerate", "GroovaMusicGenerateABC"]);
+const NODE_TYPES = new Set(["GroovaMusicTestGenerate", "GroovaMusicTestGenerateABC"]);
 const FIELD_NAMES = new Set(["style_prompt", "lyrics", "abc"]);
 const COMPUTED_EXTRA = 20; // widget.computedHeight = textarea height + label/margins
 const MIN_COMPUTED = 80;

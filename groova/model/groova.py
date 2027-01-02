@@ -319,6 +319,7 @@ class GroovaModel(nn.Module):
         max_len: int = DEFAULT_MAX_LEN,
         inference_timesteps: int = 40,
         cfg_value: float = 1.5,
+        sampler: str = "euler",
         cot: bool = False,
         abc_max_tokens: int | None = 3000,
         abc_temperature: float = 0.8,
@@ -338,6 +339,8 @@ class GroovaModel(nn.Module):
             raise ValueError("Require 0 <= min_len < max_len")
         if inference_timesteps < 1:
             raise ValueError("Inference steps must be positive")
+        if sampler not in ("euler", "multistep"):
+            raise ValueError("sampler must be 'euler' or 'multistep'")
         if not isinstance(target_lyrics, str) or not isinstance(natural_prompt, str):
             raise TypeError("lyrics and style_prompt must be strings")
         if not isinstance(cot, bool):
@@ -427,6 +430,7 @@ class GroovaModel(nn.Module):
             max_len=max_len,
             inference_timesteps=inference_timesteps,
             cfg_value=cfg_value,
+            sampler=sampler,
             streaming=streaming,
             use_cfg_zero_star=use_cfg_zero_star,
             apg_switch_ratio=apg_switch_ratio,
@@ -468,6 +472,7 @@ class GroovaModel(nn.Module):
         max_len: int,
         inference_timesteps: int,
         cfg_value: float,
+        sampler: str,
         streaming: bool,
         use_cfg_zero_star: bool,
         apg_switch_ratio: float,
@@ -525,6 +530,7 @@ class GroovaModel(nn.Module):
                 cond_mask=history_valid.repeat_interleave(P, dim=1).unsqueeze(1),
                 n_timesteps=inference_timesteps,
                 cfg_value=cfg_value,
+                sampler=sampler,
                 use_cfg_zero_star=use_cfg_zero_star,
                 apg_switch_ratio=apg_switch_ratio,
                 apg_eta=apg_eta,

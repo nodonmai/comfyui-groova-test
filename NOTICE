@@ -1,0 +1,59 @@
+comfyui-groova-test
+===================
+
+Code licensing
+--------------
+The combined comfyui-groova-test custom node pack is distributed under the
+GNU General Public License v3.0 (see LICENSE).
+
+Original portions of this pack created before the unified/INT8 additions remain
+available under the MIT License (see LICENSE-MIT). MIT-licensed original code
+included in this distribution retains its MIT terms; because the pack also
+includes and links GPL-3.0-derived code, the combined work is distributed under
+GPL-3.0.
+
+Attribution: adapted from ComfyUI-GroovaMusic-INT8
+--------------------------------------------------
+Portions of the unified single-file / INT8 engine in groova_quant/ and related
+modifications (including the multistep flow-solver additions in
+groova/model/flow_matching.py, decoder windowing/TF32 handling, model/decoder
+architecture, CUDA graph and ABC token-graph runtime patterns) are adapted
+from:
+
+  ComfyUI-GroovaMusic-INT8 by Nid All (NidAll)
+  https://github.com/NidAll/ComfyUI-GroovaMusic-INT8
+  Licensed under the GNU General Public License v3.0 (GPL-3.0)
+
+Changes were made: the implementation was integrated into this node pack,
+extended, debugged and modified (including ComfyUI node/duration/ABC-plan
+integration, ComfyUI memory-manager integration, ABC sampling inside the token
+CUDA graph, loader validation, tests and documentation). See repository
+history for details.
+
+Upstream GroovaMusic
+--------------------
+The architecture, sampling equations, weights and prompt layout follow
+GroovaMusic by Ant Group / inclusionAI:
+
+  https://github.com/inclusionAI/GroovaMusic
+  https://huggingface.co/inclusionAI/GroovaMusic
+
+Vendored upstream code and GroovaMusic model weights (converted or not) are
+provided under the GroovaMusic Academic Research License (see LICENSE.txt).
+Non-commercial academic research only: no commercial use, no production use,
+no hosted generation service, and no training of other models on the weights
+or their outputs. Converted checkpoints are modified Materials (tensors
+renamed and merged, constants and weight norm folded, precision changed).
+
+Third-party components
+----------------------
+GroovaMusic builds on the following works (notices carried from the upstream
+GroovaMusic license / NOTICE):
+- BigVGAN and HiFi-GAN: MIT, Copyright (c) 2024 NVIDIA CORPORATION (BigVGAN)
+- Snake: MIT
+- alias-free-torch: Apache-2.0
+- julius: MIT
+- VoxCPM: Apache-2.0
+- Qwen2 and Transformers: Apache-2.0
+
+No endorsement by Nid All, Ant Group, inclusionAI, NVIDIA or Comfy-Org is implied.

@@ -1,3 +1,7 @@
+# Original portions: MIT (see LICENSE-MIT).
+# Unified/INT8 integration additions: GPL-3.0-only as part of the combined pack
+# (see LICENSE and NOTICE).
+
 """ComfyUI nodes for GroovaMusic Producer (text + lyrics + optional ABC -> 48 kHz stereo audio)."""
 
 from __future__ import annotations
@@ -21,13 +25,18 @@ from groova_engine import (
     load_engine_cached,
     resolve_engine,
 )
+from groova_quant.runtime import (
+    fingerprint_unified_selection,
+    is_unified_groova_option,
+    load_unified_engine_cached,
+)
 
 logger = logging.getLogger("GroovaMusic")
 
 NO_MODEL = "<no GroovaMusic checkpoint found>"
 NO_VAE = "<no GroovaMusic MSVAE found>"
 
-GroovaModelType = io.Custom("GROOVA_MODEL")
+GroovaModelType = io.Custom("GROOVA_TEST_MODEL")
 
 
 def _require_selection(model_name: str, vae_name: str):
@@ -47,7 +56,7 @@ def _require_selection(model_name: str, vae_name: str):
         )
 
 
-class GroovaMusicLoader(io.ComfyNode):
+class GroovaMusicTestLoader(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         models = list_groova_models()
@@ -59,8 +68,8 @@ class GroovaMusicLoader(io.ComfyNode):
         default_model = next((m for m in model_options if is_groova_model_option(m)), model_options[0])
         default_vae = next((v for v in vae_options if is_groova_vae_option(v)), vae_options[0])
         return io.Schema(
-            node_id="GroovaMusicLoader",
-            display_name="GroovaMusic Model Loader",
+            node_id="GroovaMusicTestLoader",
+            display_name="GroovaMusic Test Model Loader",
             category="audio/groova",
             description=(
                 "Loads the GroovaMusic Producer model and its MSVAE waveform decoder. "
@@ -118,19 +127,19 @@ class GroovaMusicLoader(io.ComfyNode):
         return (model_name, vae_name, bool(compile_flow), fingerprint_selection(model_name, vae_name))
 
 
-class GroovaMusicGenerateABC(io.ComfyNode):
+class GroovaMusicTestGenerateABC(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="GroovaMusicGenerateABC",
-            display_name="GroovaMusic Generate ABC",
+            node_id="GroovaMusicTestGenerateABC",
+            display_name="GroovaMusic Test Generate ABC",
             category="audio/groova",
             description=(
                 "Generates an ABC notation score with the GroovaMusic language model (chain-of-thought). "
-                "Connect the output to the 'abc' input of GroovaMusic Generate, or edit the score first."
+                "Connect the output to the 'abc' input of GroovaMusic Test Generate, or edit the score first."
             ),
             inputs=[
-                GroovaModelType.Input("groova_model", tooltip="Output of GroovaMusic Model Loader."),
+                GroovaModelType.Input("groova_model", tooltip="Output of a GroovaMusic Test loader node."),
                 io.String.Input(
                     "style_prompt",
                     multiline=True,
@@ -156,7 +165,7 @@ class GroovaMusicGenerateABC(io.ComfyNode):
                         "used to check that prompt + ABC + audio fit the model's combined token limit. The generated "
                         "ABC plan is automatically extended (repeating verse/interlude sections, keeping intro/outro) "
                         "when shorter than this duration. The node outputs the matching 'max_len' (patches) and "
-                        "'duration' (seconds, rounded to a patch boundary) for GroovaMusic Generate."
+                        "'duration' (seconds, rounded to a patch boundary) for GroovaMusic Test Generate."
                     ),
                 ),
                 io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
@@ -190,11 +199,11 @@ class GroovaMusicGenerateABC(io.ComfyNode):
                 io.String.Output(display_name="abc"),
                 io.Int.Output(
                     display_name="max_len",
-                    tooltip="Effective audio budget in acoustic patches; connect to GroovaMusic Generate's max_len.",
+                    tooltip="Effective audio budget in acoustic patches; connect to GroovaMusic Test Generate's max_len.",
                 ),
                 io.Float.Output(
                     display_name="duration",
-                    tooltip="Effective duration in seconds (max_len × 0.16); connect to GroovaMusic Generate's duration.",
+                    tooltip="Effective duration in seconds (max_len × 0.16); connect to GroovaMusic Test Generate's duration.",
                 ),
             ],
         )
@@ -217,19 +226,19 @@ class GroovaMusicGenerateABC(io.ComfyNode):
         return io.NodeOutput(abc, budget, float(budget) * 16.0 / 100.0)
 
 
-class GroovaMusicGenerate(io.ComfyNode):
+class GroovaMusicTestGenerate(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         return io.Schema(
-            node_id="GroovaMusicGenerate",
-            display_name="GroovaMusic Generate",
+            node_id="GroovaMusicTestGenerate",
+            display_name="GroovaMusic Test Generate",
             category="audio/groova",
             description=(
                 "Generates a full 48 kHz stereo song from a style prompt and structured lyrics. "
                 "Optionally follows an ABC score (provided directly or generated with chain-of-thought)."
             ),
             inputs=[
-                GroovaModelType.Input("groova_model", tooltip="Output of GroovaMusic Model Loader."),
+                GroovaModelType.Input("groova_model", tooltip="Output of a GroovaMusic Test loader node."),
                 io.String.Input(
                     "style_prompt",
                     multiline=True,
@@ -298,14 +307,28 @@ class GroovaMusicGenerate(io.ComfyNode):
                     ),
                 ),
                 io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+                io.Combo.Input(
+                    "sampler",
+                    options=["euler", "multistep"],
+                    default="euler",
+                    tooltip=(
+                        "Flow solver. euler is the upstream reference schedule (default, preserves existing "
+                        "outputs). multistep is a second-order variable-step solver that gets closer to the "
+                        "exact trajectory with fewer steps; try it with 8–12 steps for faster generation. "
+                        "The timestep-warping/guidance controls (APG eta/momentum/norm threshold) apply to euler; "
+                        "multistep uses rescaled CFG then projected guidance switched by apg_switch_ratio."
+                    ),
+                ),
                 io.Int.Input(
                     "steps",
                     default=12,
-                    min=1,
+                    min=2,
                     max=200,
                     tooltip=(
-                        "Flow-matching sampling steps per acoustic patch (0.16 s). 12 is a good fast default; "
-                        "the upstream reference uses 40 for maximum detail, at roughly 3× the per-patch cost."
+                        "Flow-matching sampling steps per acoustic patch (0.16 s). 12 is a good fast default "
+                        "for euler; the upstream reference uses 40 for maximum detail, at roughly 3× the "
+                        "per-patch cost. With multistep, 8–12 steps are usually enough. Euler needs at least "
+                        "2 steps (with 1 step the reference schedule has no model evaluations)."
                     ),
                 ),
                 io.Float.Input(
@@ -376,7 +399,7 @@ class GroovaMusicGenerate(io.ComfyNode):
                     "use_cfg_zero_star",
                     default=True,
                     advanced=True,
-                    tooltip="Use CFG-Zero* optimization during the early flow-matching steps.",
+                    tooltip="Use CFG-Zero* (rescaled unconditional velocity) on the CFG steps. Applies to both samplers; disable for plain CFG.",
                 ),
                 io.Float.Input(
                     "apg_switch_ratio",
@@ -439,6 +462,7 @@ class GroovaMusicGenerate(io.ComfyNode):
         duration=0.0,
         end_grace=1.0,
         seed=42,
+        sampler="euler",
         steps=12,
         cfg_value=1.5,
         max_len=2500,
@@ -477,15 +501,86 @@ class GroovaMusicGenerate(io.ComfyNode):
             duration=float(duration or 0.0),
             end_grace=float(end_grace if end_grace is not None else 1.0),
             auto_abc_for_duration=bool(auto_abc_for_duration),
+            sampler=str(sampler or "euler"),
         )
         audio = {"waveform": waveform, "sample_rate": 48000}
         return io.NodeOutput(audio, abc_used, float(duration_seconds))
 
 
+class GroovaMusicTestInt8Loader(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        models = list_groova_models()
+        options = models or [NO_MODEL]
+        default_model = next((m for m in options if is_unified_groova_option(m)), options[0])
+        return io.Schema(
+            node_id="GroovaMusicTestInt8Loader",
+            display_name="GroovaMusic Test INT8 Loader",
+            category="audio/groova",
+            description=(
+                "Loads a single-file unified GroovaMusic checkpoint (INT8 ConvRot, BF16 or FP32) "
+                "that contains the producer networks, tokenizer and MSVAE decoder in one safetensors file. "
+                "INT8 checkpoints run through ComfyUI's quantized ops with fused norm/activation kernels and "
+                "whole-frame CUDA graphs; the model is cached and managed by ComfyUI's memory manager."
+            ),
+            inputs=[
+                io.Combo.Input(
+                    "model_name",
+                    options=options,
+                    default=default_model,
+                    tooltip=(
+                        "Single-file converted GroovaMusic checkpoint. Lists every file from "
+                        "models/checkpoints and models/diffusion_models like the native loaders; an error is "
+                        "raised when run if the selection is not a unified GroovaMusic checkpoint "
+                        "(safetensors file with groova_config metadata). For upstream split 'groova' + 'msvae' "
+                        "files use GroovaMusic Test Model Loader instead."
+                    ),
+                ),
+                io.Boolean.Input(
+                    "use_cuda_graphs",
+                    default=True,
+                    label_on="CUDA graphs",
+                    label_off="eager",
+                    advanced=True,
+                    tooltip=(
+                        "Capture the complete per-patch frame (flow solver steps, patch encoder and both "
+                        "language-model decode steps) in one CUDA graph when the model is fully resident. "
+                        "Disable for eager execution (slower, useful for debugging)."
+                    ),
+                ),
+            ],
+            outputs=[GroovaModelType.Output(display_name="groova_model")],
+        )
+
+    @classmethod
+    def execute(cls, model_name, use_cuda_graphs=True) -> io.NodeOutput:
+        if model_name == NO_MODEL or not model_name:
+            raise FileNotFoundError(
+                "No GroovaMusic checkpoint was found in ComfyUI's models/checkpoints or "
+                "models/diffusion_models folders. Place a single-file unified GroovaMusic checkpoint "
+                "(for example groovamusic_int8_convrot.safetensors) there."
+            )
+        engine, reused = load_unified_engine_cached(model_name, bool(use_cuda_graphs))
+        logger.info(
+            "GroovaMusic: unified loader %s model=%s",
+            "reused" if reused else "loaded", model_name,
+        )
+        return io.NodeOutput(engine)
+
+    @classmethod
+    def fingerprint_inputs(cls, model_name, use_cuda_graphs=True):
+        return (model_name, bool(use_cuda_graphs), fingerprint_unified_selection(model_name))
+
+
 class GroovaMusicExtension(ComfyExtension):
     @override
     async def get_node_list(self):
-        return [GroovaMusicLoader, GroovaMusicGenerateABC, GroovaMusicGenerate]
+        return [
+            GroovaMusicTestLoader,
+            GroovaMusicTestGenerateABC,
+            GroovaMusicTestGenerate,
+            GroovaMusicTestInt8Loader,
+        ]
 
 
 async def comfy_entrypoint():
